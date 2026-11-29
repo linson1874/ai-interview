@@ -1,21 +1,37 @@
 package com.itlzy.aiinterview.service.impl;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.itlzy.aiinterview.common.BusinessException;
 import com.itlzy.aiinterview.common.ResultCode;
+import com.itlzy.aiinterview.entity.Interview;
 import com.itlzy.aiinterview.entity.InterviewQuestion;
+import com.itlzy.aiinterview.mapper.InterviewMapper;
+import com.itlzy.aiinterview.mapper.InterviewQuestionMapper;
+import com.itlzy.aiinterview.service.AiService;
+import com.itlzy.aiinterview.service.ResumeService;
+import com.itlzy.aiinterview.service.ReviewService;
 import com.itlzy.aiinterview.vo.ReportFollowupVO;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** 面试记录分页参数校验与报告追问树组装的纯逻辑对拍（零库零 token）。 */
+/** 面试记录分页参数校验与报告追问树组装的纯逻辑对拍（零库零 token，FollowupDecisionTest 同款风格）：
+ *  增补一 L2/L3/statusFilter 校验（🔶a/c）+ 增补三 RF1/RF2 追问树组装（🔶i/j）+ cancel 分发 C1/C4/C5/C6 纯逻辑面；
+ *  涉库场景（L1/L4-L6、C2 全链、C3/C5-C7 全链、RF3 快照复测）走 Apifox 接口验收，C2 沉默正证见 InterviewCancelOutboxTest。 */
 class InterviewAmendmentLogicTest {
 
     // ---------- 分页参数校验 ----------
@@ -110,4 +126,68 @@ class InterviewAmendmentLogicTest {
         assertTrue(tree.isEmpty(), "无追问=空数组，绝不缺字段/null");
     }
 
+    // ---------- cancel 业务码分发（#86R 补测：C4/C5 纯逻辑面，mock 依赖直调 Service） ----------
+
+    /** 全依赖 mock 的 Service 实例：只为了直调 cancel 的分发逻辑，不碰任何外部资源 */
+    private InterviewServiceImpl serviceWithMapper(InterviewMapper mapper) {
+        return new InterviewServiceImpl(
+                mapper,
+                mock(InterviewQuestionMapper.class),
+                mock(ResumeService.class),
+                mock(AiService.class),
+                mock(StringRedisTemplate.class),
+                mock(ObjectMapper.class),
+                mock(ReviewService.class));
     }
+
+    private Interview own(int status) {
+        Interview iv = new Interview();
+        iv.setId(20L);
+        iv.setUserId(1L);
+        iv.setStatus(status);
+        return iv;
+    }
+
+    @Test
+    void C5_已交卷取消_返回code1固定文案() {
+        InterviewMapper mapper = mock(InterviewMapper.class);
+        when(mapper.selectOne(any())).thenReturn(own(2));
+
+        BusinessException e = assertThrows(BusinessException.class,
+                () -> serviceWithMapper(mapper).cancel(1L, 20L));
+        assertEquals(1, e.getResultCode().getCode());
+        assertEquals("本场已交卷，无法取消", e.getMessage());
+        verify(mapper, never()).update(any(), any());   // 未触碰状态机，拒绝发生在 CAS 之前
+    }
+
+    @Test
+    void C4_已取消场次重复取消_幂等成功不再写库() {
+        InterviewMapper mapper = mock(InterviewMapper.class);
+        when(mapper.selectOne(any())).thenReturn(own(5));
+
+        // 不抛异常即 code=0（🔶g=A：目标终态唯一，双击/网络重试与首调同结果，D7 删除接口先例照搬）
+        serviceWithMapper(mapper).cancel(1L, 20L);
+        verify(mapper, never()).update(any(), any());   // 幂等路径零写库
+    }
+
+    @Test
+    void C6_失败场次取消_报状态不符() {
+        InterviewMapper mapper = mock(InterviewMapper.class);
+        when(mapper.selectOne(any())).thenReturn(own(3));
+
+        BusinessException e = assertThrows(BusinessException.class,
+                () -> serviceWithMapper(mapper).cancel(1L, 20L));
+        assertEquals(1, e.getResultCode().getCode());
+        assertEquals("生成失败场次不可取消", e.getMessage());   // 🔶e：retry 域={3}，cancel 不入域
+    }
+
+    @Test
+    void C1归属_查无此人_统一404() {
+        InterviewMapper mapper = mock(InterviewMapper.class);
+        when(mapper.selectOne(any())).thenReturn(null);
+
+        BusinessException e = assertThrows(BusinessException.class,
+                () -> serviceWithMapper(mapper).cancel(1L, 20L));
+        assertEquals(404, e.getResultCode().getCode());   // T8：他人/不存在不泄存在性
+    }
+}
