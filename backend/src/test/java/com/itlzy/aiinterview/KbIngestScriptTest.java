@@ -59,7 +59,7 @@ class KbIngestScriptTest {
 
     @Test
     void ingestSeedQuestions() {
-        // 逐条对账：题干缺则入库（需 embed）；题干在但答案空则补写（零 embed）；全齐则跳过
+        // 真幂等（工单③'）：逐条对账——题干缺→INSERT(要 embed)；题干在但答案空→UPDATE 补答案(零 embed)；全齐→跳过
         List<Map<String, Object>> rows = pgJdbcTemplate.queryForList(
                 "SELECT content, answer_text FROM kb_question WHERE source = ?", SOURCE_TAG);
         Map<String, String> answerByContent = new HashMap<>();

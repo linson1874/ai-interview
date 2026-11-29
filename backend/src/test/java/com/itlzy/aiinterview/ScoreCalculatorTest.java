@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test;
 import java.math.BigDecimal;
 import java.util.List;
 
-/** 总分计算单元测试（纯函数，不起容器）。 */
+/** J4 换算器单测（合同07 工单②）——纯函数不起容器，@SpringBootTest 留给真需要 bean 的测试 */
 class ScoreCalculatorTest {
 
     /** 构造只关心 score/difficulty 两个字的题目 */
@@ -18,7 +18,7 @@ class ScoreCalculatorTest {
         return question;
     }
 
-    /** BigDecimal 数值相等必须用 compareTo（equals 连精度一起比） */
+    /** BigDecimal 断言的公认坑：equals 连 scale 一起比，"66.0" 不等于 "66.00"——数值相等要用 compareTo==0，也是本文件所有断言的形状 */
     private void assertAmount(String expected, BigDecimal actual) {
         if (actual == null || new BigDecimal(expected).compareTo(actual) != 0) {
             throw new AssertionError("期望 " + expected + " 实得 " + actual);

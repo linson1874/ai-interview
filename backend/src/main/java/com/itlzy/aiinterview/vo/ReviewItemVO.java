@@ -4,11 +4,11 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
-/** 今日复习清单项。 */
+/** 合同09 C(c) 独立复习面的今日清单项。materialSource 是诚实标签，前端必须呈现——A 裁决三级阶梯 */
 @Data
 public class ReviewItemVO {
 
-    /** 复习作答端点的提交键（复习项 id，不是场次题 id） */
+    /** POST /review/answer 的提交键（复习域自己的 id，不是场次题 id） */
     private Long itemId;
 
     private String question;
@@ -16,7 +16,7 @@ public class ReviewItemVO {
     /** 复习材料：题池答案 → 参考答案 → 无（只剩题干）三级降级 */
     private String material;
 
-    /** 材料来源：kb 题库 / llm 参考答案 / none 无材料 */
+    /** kb / llm / none——数据与呈现分离，"未经人工审核"的明示由这个字段承载 */
     private String materialSource;
 
     private Integer boxNo;
@@ -25,6 +25,7 @@ public class ReviewItemVO {
 
     private LocalDateTime nextReviewAt;
 
-    /** 状态：due 到期 / processing 处理中（照常列出，提交时会被拒绝） */
+    /** due / processing——processing 的项照常列出，提交时会被 CAS 弹回明示文案，
+     *  比"看不见这题"诚实（W7 复活路径就靠它） */
     private String status;
 }

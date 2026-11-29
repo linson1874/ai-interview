@@ -2,11 +2,11 @@ package com.itlzy.aiinterview.vo;
 
 import lombok.Data;
 
-/** 追问响应。 */
+/** 追问回执（合同10 A/E）。source 不进候选人话术但进响应体供前端审计展示（C 标注裁决的"API 不标"指不做降级提示文案，字段本身是数据） */
 @Data
 public class FollowupVO {
 
-    /** 追问题目 id，作答端点的引用键 */
+    /** 追问行 id——候选人拿它走 PUT /answer/{qid}（A 定稿：答追问复用现行端点） */
     private Long questionId;
 
     private String question;
@@ -20,6 +20,6 @@ public class FollowupVO {
     /** 第几层追问（1 或 2），派生值不落库 */
     private Integer depth;
 
-    /** 大模型用量收据；题池命中路径为 null */
+    /** llm 路径才有收据；kb 路径 null（没烧 chat 的钱，诚实回显） */
     private UsageVO usage;
 }

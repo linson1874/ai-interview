@@ -1,6 +1,6 @@
 package com.itlzy.aiinterview.util;
 
-/** 向量工具：float[] 转为 pgvector 字面量 "[a,b,c]"。
+/** float[] → pgvector 字面量 "[a,b,c]"（08 在案账兑现：toLiteral 曾有三处私有副本，五而无一抽公共出口）。
  *  @author 林子阳 */
 public final class VectorUtils {
 

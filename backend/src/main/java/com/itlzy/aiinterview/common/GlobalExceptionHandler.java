@@ -20,7 +20,7 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
-    /** 业务异常：按异常自带的码返回；码值≥400 时同步设置对应 HTTP 状态码，业务码仍走 HTTP 200 */
+    /** 业务异常：按异常自带的码返回；码值≥400 时同步设置对应 HTTP 状态码，业务码仍走 HTTP 200（v1.1 配套） */
     @ExceptionHandler(BusinessException.class)
     public Result<Void> handleBusiness(BusinessException e, HttpServletResponse response) {
         if (e.getResultCode().getCode() >= 400) {
@@ -28,14 +28,14 @@ public class GlobalExceptionHandler {
         }
         return Result.of(e.getResultCode(), e.getMessage());
     }
-    /** 参数校验失败 → code=2，取第一条校验提示语返回 */
+    /** 参数校验失败 → code=2，取第一条校验提示语返回（前端只展示一条） */
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public Result<Void> handleValidation(MethodArgumentNotValidException e) {
         FieldError first = e.getBindingResult().getFieldErrors().get(0);
         return Result.of(ResultCode.PARAM_INVALID, first.getDefaultMessage());
     }
 
-    /** 请求路径不存在 → HTTP 404 + code=404 */
+    /** 请求路径不存在 → HTTP 404 + code=404（裁决 #1：靠 Spring"就近匹配"从 500 兑底手里抢回来） */
     @ExceptionHandler(NoResourceFoundException.class)
     @ResponseStatus(HttpStatus.NOT_FOUND)
     public Result<Void> handleNotFound(NoResourceFoundException e) {
@@ -49,7 +49,7 @@ public class GlobalExceptionHandler {
         return Result.of(ResultCode.BAD_REQUEST, "请求体不是合法JSON");
     }
 
-    /** 请求方法与路径不匹配 → HTTP 405 + code=405 */
+    /** 请求方法与路径不匹配 → HTTP 405 + code=405（裁决#29：框架错镜像 HTTP，不得混入 500） */
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
     @ResponseStatus(HttpStatus.METHOD_NOT_ALLOWED)
     public Result<Void> handleMethodNotSupported(HttpRequestMethodNotSupportedException e) {
@@ -59,11 +59,11 @@ public class GlobalExceptionHandler {
     /** 上游大模型服务异常 → code=500 + 固定文案，不暴露内部细节 */
     @ExceptionHandler(NonTransientAiException.class)
     public Result<Void> handleAiUpstream(NonTransientAiException e) {
-        log.error("AI上游异常", e);
-        return Result.of(ResultCode.SERVER_ERROR, "AI 服务暂时不可用，请稍后重试");
+        log.error("AI上游异常", e);   // 对内全量堆栈可查（Day5 纪律延续）
+        return Result.of(ResultCode.SERVER_ERROR, "AI 服务暂时不可用，请稍后重试");   // 对外固定文案不带 e.getMessage()
     }
 
-    /** 并发注册导致用户名唯一索引冲突的兜底 → code=1 */
+    /** 并发注册导致用户名唯一索引冲突的兜底 → code=1（Service 内已必做，这里给漏写的未来 Service 兑底） */
     @ExceptionHandler(DuplicateKeyException.class)
     public Result<Void> handleDuplicate(DuplicateKeyException e) {
         return Result.of(ResultCode.BUSINESS_FAIL, "用户名已存在");

@@ -8,7 +8,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** 维度锁测试：向量列维度不匹配时数据库必须拒绝写入，防止混存不同维度的向量。 */
+/** 合同08 V3（免费）：维度锁死——embedding 列是 vector(1024)，塞 3 维坐标必须当场翻脸；
+ *  治的病：换了 embedding 模型却静默混存，检索距离全成乱码；PG 的 vector 强类型物理拒绝。 */
 @SpringBootTest
 class KbDimensionLockV3Test {
 

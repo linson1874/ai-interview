@@ -31,7 +31,7 @@ class QuestionsGenSmokeTest {
     @Autowired private AiService aiService;
 
     @Test
-    @Disabled("付费冒烟：真打大模型消耗余额，充值后手动放开运行")
+    @Disabled("G1付费冒烟：真打 DeepSeek 烧余额，充值后摘帽运行；跑完把打印的 usage 回填合同05 §2（承诺项）")
     void g1GenerateQuestionsSmoke() {
         // 数据准备（直调 Service 绕过参数校验，字段值须手动符合规则）
         String username = "day8g1_" + System.currentTimeMillis();

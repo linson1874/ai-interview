@@ -22,7 +22,7 @@ import java.time.Duration;
 @Service
 public class AuthServiceImpl implements AuthService {
 
-    public static final String USER_KEY_PREFIX = "login:user:";  // Redis 登录存根键前缀
+    public static final String USER_KEY_PREFIX = "login:user:";  // 合同1 约定的 key 格式
 
     private final UserMapper userMapper;
     private final PasswordEncoder passwordEncoder;
@@ -53,7 +53,7 @@ public class AuthServiceImpl implements AuthService {
             throw new BusinessException(ResultCode.BUSINESS_FAIL, "用户名或密码错误");
         }
 
-        // 签发 token 并覆盖写登录存根（覆盖即踢掉旧设备）
+        // 规则3：签票 + 覆盖写"人→票"存根，覆盖即踢掉旧设备的票（单端互踢）
         String token = jwtUtil.createToken(user.getId());
         redisTemplate.opsForValue().set(USER_KEY_PREFIX + user.getId(),
                 token, Duration.ofMinutes(expireMinutes));
@@ -84,7 +84,7 @@ public class AuthServiceImpl implements AuthService {
 
     @Override
     public void logout(Long userId) {
-        // 删除登录存根；key 不存在时天然幂等
+        // 合同4(v0.2)：按"人"撕根，key 不存在 delete 也不报错——天然幂等
         redisTemplate.delete(USER_KEY_PREFIX + userId);
     }
 }

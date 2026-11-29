@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 面试场次端点：创建/详情/作答/交卷/报告/分页/取消。
+/** 面试场次模块（合同06 §2 三端点 + 合同07 J1 作答评分端点 + 06/07 增补：分页/取消/报告追问树）。
  *  @author 林子阳 */
 @RestController
 @RequestMapping("/interview")
@@ -28,28 +28,28 @@ public class InterviewController {
         this.interviewService = interviewService;
     }
 
-    /** 创建面试：秒回场次 id，题目在后台异步生成 */
+    /** 创建面试：POST /interview——秒回 interviewId，生成在后台流里跑（06 §2） */
     @PostMapping
     public Result<InterviewCreateVO> create(@RequestAttribute("userId") Long userId,
                                             @Valid @RequestBody CreateInterviewDTO dto) {
         return Result.okData(interviewService.create(userId, dto));
     }
 
-    /** 查询场次详情：仅题目就绪状态附带题目列表；他人或不存在返回 404 */
+    /** 轮询面：GET /interview/{id}——status=1 才附题目（R1）；他人/不存在=404（T8） */
     @GetMapping("/{id}")
     public Result<InterviewDetailVO> detail(@RequestAttribute("userId") Long userId,
                                             @PathVariable Long id) {
         return Result.okData(interviewService.detail(userId, id));
     }
 
-    /** 重新生成失败场次的题目 */
+    /** 失败返工：POST /interview/{id}/retry（H5：3→0 返工边+重投同场；双击第二下 code=1 防抖） */
     @PostMapping("/{id}/retry")
     public Result<Void> retry(@RequestAttribute("userId") Long userId, @PathVariable Long id) {
         interviewService.retry(userId, id);
         return Result.ok("ok");
     }
 
-    /** 提交作答并同步评分（约 10 秒）；评分失败时答案已保留，可重新提交重评 */
+    /** 作答并同步评分：PUT /interview/{id}/answer/{qid}（合同07 J1，单发~10s；评分失败不阻断提交——降级边见 Service） */
     @PutMapping("/{id}/answer/{qid}")
     public Result<AnswerScoreVO> answer(@RequestAttribute("userId") Long userId,
                                         @PathVariable Long id, @PathVariable Long qid,
@@ -57,28 +57,28 @@ public class InterviewController {
         return Result.okData(interviewService.answer(userId, id, qid, dto));
     }
 
-    /** 交卷：状态转为已交卷并异步启动报告生成 */
+    /** 交卷：POST /interview/{id}/finish（合同07 J3，1→2 边+报告异步启动，秒回） */
     @PostMapping("/{id}/finish")
     public Result<Void> finish(@RequestAttribute("userId") Long userId, @PathVariable Long id) {
         interviewService.finish(userId, id);
         return Result.ok("已交卷，报告生成中");
     }
 
-    /** 查询报告：按报告生成状态分级返回，就绪时返回完整报告 */
+    /** 查报告：GET /interview/{id}/report（合同07 §2，按 report_status 分级响应；未交卷 P6 → code=1，归属沿 06 三态 404） */
     @GetMapping("/{id}/report")
     public Result<ReportVO> getReport(@RequestAttribute("userId") Long userId,
                                       @PathVariable Long id) {
         return Result.okData(interviewService.getReport(userId, id));
     }
 
-    /** 手动重新生成报告 */
+    /** 手动重生报告：POST /interview/{id}/report/rebuild（S4：防抖与 retry 同构，秒回） */
     @PostMapping("/{id}/report/rebuild")
     public Result<Void> rebuildReport(@RequestAttribute("userId") Long userId, @PathVariable Long id) {
         interviewService.rebuildReport(userId, id);
         return Result.ok("报告重新生成中");
     }
 
-    /** 分页查询本人面试记录，可按状态筛选（1进行中/2已交卷/3失败/5已取消） */
+    /** 记录分页：GET /interview/page（增补一；拦截器保护，userId=工牌不信参数；statusFilter 缺省=全部，越界文案沿用 03 §2.1 🔶a） */
     @GetMapping("/page")
     public Result<PageVO<InterviewListItemVO>> page(@RequestAttribute("userId") Long userId,
                                                     @RequestParam(defaultValue = "1") long page,
@@ -87,7 +87,7 @@ public class InterviewController {
         return Result.okData(interviewService.page(userId, page, size, statusFilter));
     }
 
-    /** 取消未就绪的场次（排队中/生成中），重复取消视为成功 */
+    /** 取消未就绪场次：POST /interview/{id}/cancel（增补二 #48：合法入边 {0,4}→5，重复取消幂等 code=0（🔶g=A）；他人/不存在统一 404） */
     @PostMapping("/{id}/cancel")
     public Result<Void> cancel(@RequestAttribute("userId") Long userId, @PathVariable Long id) {
         interviewService.cancel(userId, id);

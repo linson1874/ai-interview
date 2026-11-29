@@ -18,7 +18,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 简历端点。
+/** 简历端点（合同03：五个 REST 端点，全部在登录拦截区内，无免检）。
  *  @author 林子阳 */
 @RestController
 @RequestMapping("/resume")
@@ -30,7 +30,7 @@ public class ResumeController {
         this.resumeService = resumeService;
     }
 
-    /** 新建简历 */
+    /** 新建简历：POST /resume——注意方法里没有任何一处接收 userId 参数，户主从凭证来 */
     @PostMapping
     public Result<Void> create(@RequestAttribute("userId") Long userId,
                                @Valid @RequestBody ResumeSaveDTO dto) {
@@ -47,7 +47,7 @@ public class ResumeController {
         return Result.ok("ok");
     }
 
-    /** 删除简历（幂等，重复删除也返回成功） */
+    /** 删除简历：DELETE /resume/{id}——幂等+防枚举：不论归属/存在/已删一律 code=0（D7，v1.2 裁决废弃旧双查鉴别版） */
     @DeleteMapping("/{id}")
     public Result<Void> delete(@RequestAttribute("userId") Long userId,
                                @PathVariable Long id) {
@@ -55,7 +55,7 @@ public class ResumeController {
         return Result.ok("ok");
     }
 
-    /** 分页查询本人简历 */
+    /** 分页：GET /resume/page?page=1&size=10——defaultValue 兜住"不传"，越界校验在 Service（03 §2.1） */
     @GetMapping("/page")
     public Result<PageVO<ResumeListItemVO>> page(@RequestAttribute("userId") Long userId,
                                                  @RequestParam(defaultValue = "1") long page,

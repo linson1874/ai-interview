@@ -14,8 +14,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
-/** 评分降级测试：评分失败必须显式返回业务错误，不得静默；@MockBean 使评分必炸，零 AI 费用。
- *  直调 Service 不走 HTTP，避免测试登录态互踢。 */
+/** S13（裁决#30）：评分降级必须明示 code=1，不许静默三 null 欺骗客户端；@MockBean 使评分必炸=可控降级零 AI 费用。
+ *  直调 Service 不走 HTTP：①病根在降级分支不在协议层；②走 HTTP 需真 token 会顶掉 Apifox 登录态——测试不该有社交副作用。 */
 @SpringBootTest
 class ScoringDegradationS13Test {
 

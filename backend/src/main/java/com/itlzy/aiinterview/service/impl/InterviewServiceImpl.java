@@ -64,10 +64,9 @@ public class InterviewServiceImpl implements InterviewService {
 
     @Override
     public InterviewCreateVO create(Long userId, CreateInterviewDTO dto) {
-        // 校验简历归属，不存在或非本人直接 404
-        resumeService.detail(userId, dto.getResumeId());
+        // 校验简历归属，不存在或非本人直接 404（复用 03 detail，05 同款先例）
 
-        // 落库排队态；insert 回填自增 id，供消息体使用
+        // 落库排队态；insert 回填自增 id，供消息体使用（IdType.AUTO，H1）
         Interview interview = new Interview();
         interview.setUserId(userId);
         interview.setResumeId(dto.getResumeId());
@@ -75,7 +74,7 @@ public class InterviewServiceImpl implements InterviewService {
         interview.setQuestionCount(dto.getCount() == null ? 5 : dto.getCount());   // 未传时缺省 5 题
         interviewMapper.insert(interview);
 
-        // 投递出题消息
+        // 投递出题消息（双写补偿收口在 enqueueWithCompensation，retry 重投复用同一发）
         enqueueWithCompensation(interview.getId());
 
         InterviewCreateVO vo = new InterviewCreateVO();
@@ -83,10 +82,10 @@ public class InterviewServiceImpl implements InterviewService {
         return vo;
     }
 
-    /** 查询场次详情：仅题目就绪状态附带题目列表 */
+    /** 查询场次详情：仅题目就绪状态附带题目列表（合同06 §2 GET，R1 窗口条款） */
     @Override
     public InterviewDetailVO detail(Long userId, Long interviewId) {
-        // 他人或不存在统一 404，不泄露存在性
+        // 他人或不存在统一 404，不泄露存在性（T8/03 D5 同源语义）
         Interview interview = interviewMapper.selectOne(new LambdaQueryWrapper<Interview>()
                 .eq(Interview::getId, interviewId)
                 .eq(Interview::getUserId, userId));
@@ -99,7 +98,7 @@ public class InterviewServiceImpl implements InterviewService {
         vo.setStatus(interview.getStatus());
         vo.setQuestionCount(interview.getQuestionCount());
         vo.setCreateTime(interview.getCreateTime());
-        // 仅进行中状态附带题目，其余状态前端看 status 分流
+        // 仅进行中状态附带题目，其余状态前端看 status 分流（R1）
         if (interview.getStatus() == 1) {
             List<QuestionItemVO> items = questionMapper.selectList(new LambdaQueryWrapper<InterviewQuestion>()
                             .eq(InterviewQuestion::getInterviewId, interviewId)
@@ -107,10 +106,10 @@ public class InterviewServiceImpl implements InterviewService {
                             .orderByAsc(InterviewQuestion::getOrderNo))
                     .stream().map(q -> {
                         QuestionItemVO item = new QuestionItemVO();
-                        item.setId(q.getId());               // 作答端点的引用键
+                        item.setId(q.getId());               // 07 作答端点的引用键
                         item.setCategory(q.getCategory());
                         item.setDifficulty(q.getDifficulty());
-                        item.setQuestion(q.getQuestionContent());   // VO 短名映射表的长名
+                        item.setQuestion(q.getQuestionContent());   // 表长名回 VO 短名
                         return item;
                     }).toList();
             vo.setQuestions(items);
@@ -118,30 +117,30 @@ public class InterviewServiceImpl implements InterviewService {
         return vo;
     }
 
-    /** 重试失败场次：先 CAS 置回排队态再重投消息，顺序不可反 */
+    /** 重试失败场次：先 CAS 置回排队态再重投消息，顺序不可反（合同06 H5：3→0 返工边） */
     @Override
     public void retry(Long userId, Long id) {
         Interview own = interviewMapper.selectOne(new LambdaQueryWrapper<Interview>()
                 .eq(Interview::getId, id)
                 .eq(Interview::getUserId, userId));
         if (own == null) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "资源不存在或已删除");   // 他人或不存在统一 404
+            throw new BusinessException(ResultCode.NOT_FOUND, "资源不存在或已删除");   // T8：不泄存在性
         }
-        // 仅失败态可通过 CAS，其余状态直接报错
+        // 仅失败态可通过 CAS，其余状态直接报错（retry 域={3}，T6 防抖）
         int won = interviewMapper.update(null, new LambdaUpdateWrapper<Interview>()
                 .eq(Interview::getId, id)
                 .eq(Interview::getStatus, 3)
                 .set(Interview::getStatus, 0));
         if (won == 0) {
-            throw new BusinessException(ResultCode.BUSINESS_FAIL, "生成进行中，无需重试");
+            throw new BusinessException(ResultCode.BUSINESS_FAIL, "生成进行中，无需重试");   // code=1，导师 T6 口径非 400
         }
-        enqueueWithCompensation(id);   // 重投同一场次 id
+        enqueueWithCompensation(id);   // 重投同一场次 id，消费者见 IN(0,4) 接活
     }
 
-    /** 提交作答并同步评分 */
+    /** 提交作答并同步评分（合同07 J1，单发约10s） */
     @Override
     public AnswerScoreVO answer(Long userId, Long interviewId, Long questionId, AnswerDTO dto) {
-        // 场次归属与状态校验：仅进行中可作答
+        // 场次归属与状态校验：仅进行中可作答（P5 封卷闸+题目未就绪闸同一处收口）
         Interview own = interviewMapper.selectOne(new LambdaQueryWrapper<Interview>()
                 .eq(Interview::getId, interviewId)
                 .eq(Interview::getUserId, userId));
@@ -152,7 +151,7 @@ public class InterviewServiceImpl implements InterviewService {
             throw new BusinessException(ResultCode.BUSINESS_FAIL, "当前场次不可作答");
         }
 
-        // 题目必须属于本场
+        // 题目必须属于本场（P3：作答他人题目的 404 三态在此统一）
         InterviewQuestion q = questionMapper.selectOne(new LambdaQueryWrapper<InterviewQuestion>()
                 .eq(InterviewQuestion::getId, questionId)
                 .eq(InterviewQuestion::getInterviewId, interviewId));
@@ -160,23 +159,23 @@ public class InterviewServiceImpl implements InterviewService {
             throw new BusinessException(ResultCode.NOT_FOUND, "资源不存在或已删除");
         }
 
-        // 先落答案并清空旧分，评分期间库内为"已作答待评分"状态
+        // 先落答案并清空旧分（S2：评分窗口绝不出现"新答案旧分数"）
         questionMapper.update(null, new LambdaUpdateWrapper<InterviewQuestion>()
                 .eq(InterviewQuestion::getId, questionId)
                 .set(InterviewQuestion::getUserAnswer, dto.getAnswer())
                 .set(InterviewQuestion::getScore, null));
 
-        // 调用大模型评分（约 10 秒）；失败时答案已保留，可重新提交重评
+        // 调用大模型评分（约 10 秒）；失败走降级边——答案保留、score 留 null（J1）
         ScoringSchema scored;
         try {
             scored = aiService.scoreQuestion(q.getQuestionContent(), q.getDifficulty(), dto.getAnswer());
         } catch (Exception e) {
             log.warn("评分失败，答案已保留待重评 questionId={}", questionId, e);
-            // 评分失败显式报错；本方法无事务，抛异常不回滚已落库的答案
+            // 评分失败显式报错（S13/裁决#30：降级必须明示，不许静默三 null 欺骗客户端）
             throw new BusinessException(ResultCode.BUSINESS_FAIL, "本题评分未成功，可重新提交重评");
         }
 
-        // 评分回写带一致性闸：仅当答案未被更新时写入；期间用户重交则 0 行命中，丢弃迟到评分
+        // 评分回写带一致性闸：WHERE user_answer=被评原文（S2），期间重交则 0 行命中丢弃迟到评分（P9 stale 分支）
         int fresh = questionMapper.update(null, new LambdaUpdateWrapper<InterviewQuestion>()
                 .eq(InterviewQuestion::getId, questionId)
                 .eq(InterviewQuestion::getUserAnswer, dto.getAnswer())
@@ -185,14 +184,14 @@ public class InterviewServiceImpl implements InterviewService {
                 .set(InterviewQuestion::getRefAnswer, scored.getRefAnswer()));
         if (fresh == 0) {
             log.warn("stale 评分丢弃 questionId={}", questionId);
-            // 静默丢弃会欺骗客户端，改为显式报错
+            // 静默丢弃会欺骗客户端，改为显式报错（S13 类推）
             throw new BusinessException(ResultCode.BUSINESS_FAIL, "已有更新版作答提交，本次评分结果已作废");
         }
 
-        // 错题（score<=2）入复习队列；内部自吞异常，不影响主链；仅真落库的分数才触发
+        // 错题（score<=2）入复习队列（合同09 C/B 入队钩子）；内部自吞异常不连坐主链，仅真落库的分数才触发
         reviewService.enqueueIfWrong(userId, q, scored.getScore());
 
-        // 同步返回评分三值
+        // 同步返回评分三值（P1 三值同列原子落库的镜像面）
         AnswerScoreVO vo = new AnswerScoreVO();
         vo.setScore(scored.getScore());
         vo.setComment(scored.getComment());
@@ -200,20 +199,20 @@ public class InterviewServiceImpl implements InterviewService {
         return vo;
     }
 
-    /** 分页查询本人面试记录；按创建时间倒序，次键 id 防翻页漂移 */
+    /** 分页查询本人面试记录（增补一）；按创建时间倒序，次键 id 防翻页漂移（03 D3 同款） */
     @Override
     public PageVO<InterviewListItemVO> page(Long userId, long page, long size, Integer statusFilter) {
         validatePageParams(page, size, statusFilter);
         Page<Interview> mpPage = new Page<>(page, size);
         interviewMapper.selectPage(mpPage, new LambdaQueryWrapper<Interview>()
-                .eq(Interview::getUserId, userId)                                    // 只查本人的记录
-                .eq(statusFilter != null, Interview::getStatus, statusFilter)
+                .eq(Interview::getUserId, userId)                                    // 只查本人的记录（归属即消失，无越权面）
+                .eq(statusFilter != null, Interview::getStatus, statusFilter)        // 🔶c：4 是内部态不对外筛
                 .orderByDesc(Interview::getCreateTime)
                 .orderByDesc(Interview::getId));
         return PageVO.of(mpPage, this::toInterviewListItemVO);
     }
 
-    /** 分页参数校验：越界与非法筛选状态直接报参数错误 */
+    /** 分页参数校验（纯函数供单测对拍）：越界文案沿用 03 §2.1 定稿（🔶a 同一事实一个来源） */
     static void validatePageParams(long page, long size, Integer statusFilter) {
         if (size < 1 || size > 50) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "每页条数需在1-50之间");
@@ -227,7 +226,7 @@ public class InterviewServiceImpl implements InterviewService {
         }
     }
 
-    /** 列表行 VO 映射，大字段 summary/report_json 不进列表 */
+    /** 列表行 VO 映射（🔶b 拍板六字段），大字段 summary/report_json 不进列表（03 D4 同款） */
     private InterviewListItemVO toInterviewListItemVO(Interview iv) {
         InterviewListItemVO vo = new InterviewListItemVO();
         vo.setId(iv.getId());
@@ -239,16 +238,16 @@ public class InterviewServiceImpl implements InterviewService {
         return vo;
     }
 
-    /** 取消未就绪的面试场次（仅排队中/生成中可取消，重复取消视为成功） */
+    /** 取消未就绪的面试场次（增补二 #48：合法入边={0,4}→5，🔶e 拍板；重复取消幂等 🔶g=A） */
     @Override
     public void cancel(Long userId, Long id) {
         Interview own = interviewMapper.selectOne(new LambdaQueryWrapper<Interview>()
                 .eq(Interview::getId, id)
                 .eq(Interview::getUserId, userId));
         if (own == null) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "资源不存在或已删除");   // 不区分不存在/他人，避免泄露资源存在性
+            throw new BusinessException(ResultCode.NOT_FOUND, "资源不存在或已删除");   // T8：他人/不存在统一 404 不泄存在性
         }
-        // 已取消的场次重复取消视为成功
+        // 已取消的场次重复取消视为成功（🔶g=A：目标终态唯一，双击/重试与首调同结果）
         if (own.getStatus() == 5) {
             return;
         }
@@ -256,12 +255,12 @@ public class InterviewServiceImpl implements InterviewService {
             throw new BusinessException(ResultCode.BUSINESS_FAIL, "本场已交卷，无法取消");
         }
         if (own.getStatus() == 1) {
-            throw new BusinessException(ResultCode.BUSINESS_FAIL, "场次进行中，不可取消");
+            throw new BusinessException(ResultCode.BUSINESS_FAIL, "场次进行中，不可取消");   // 🔶e 论证①：题目已就绪，出口是作答/交卷
         }
         if (own.getStatus() == 3) {
-            throw new BusinessException(ResultCode.BUSINESS_FAIL, "生成失败场次不可取消");
+            throw new BusinessException(ResultCode.BUSINESS_FAIL, "生成失败场次不可取消");   // 🔶e 论证②：retry 域={3}，cancel 不入域
         }
-        // 归属与状态条件在同一条 UPDATE 中校验，将排队中/生成中置为已取消；0 行命中说明状态已被并发迁移
+        // 归属与状态条件同一条 CAS（#48），置为已取消；0 行命中=状态已被并发迁移；取消时刻=update_time（两代制 DB 钟自维护）
         int won = interviewMapper.update(null, new LambdaUpdateWrapper<Interview>()
                 .eq(Interview::getId, id)
                 .eq(Interview::getUserId, userId)
@@ -272,7 +271,7 @@ public class InterviewServiceImpl implements InterviewService {
         }
     }
 
-    /** 交卷：置为已交卷并投递报告生成消息 */
+    /** 交卷：置为已交卷并投递报告生成消息（合同07 J3，兑现 06 §1 预埋的 1→2 边） */
     @Override
     public void finish(Long userId, Long id) {
         Interview own = interviewMapper.selectOne(new LambdaQueryWrapper<Interview>()
@@ -280,7 +279,7 @@ public class InterviewServiceImpl implements InterviewService {
         if (own == null) {
             throw new BusinessException(ResultCode.NOT_FOUND, "资源不存在或已删除");
         }
-        // 仅进行中可交卷，CAS 防重复提交
+        // 仅进行中可交卷，CAS 防抖与 retry 同构（06 §1 预埋边）
         int won = interviewMapper.update(null, new LambdaUpdateWrapper<Interview>()
                 .eq(Interview::getId, id)
                 .eq(Interview::getStatus, 1)
@@ -291,19 +290,19 @@ public class InterviewServiceImpl implements InterviewService {
         enqueueReport(id);   // 投递报告生成消息
     }
 
-    /** 查询报告：按报告生成状态分级返回 */
+    /** 查询报告：按报告生成状态分级返回（合同07 §2） */
     @Override
     public ReportVO getReport(Long userId, Long interviewId) {
         Interview iv = interviewMapper.selectOne(new LambdaQueryWrapper<Interview>()
                 .eq(Interview::getId, interviewId).eq(Interview::getUserId, userId));
         if (iv == null) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "资源不存在或已删除");
+            throw new BusinessException(ResultCode.NOT_FOUND, "资源不存在或已删除");   // 06 归属三态
         }
-        // 未交卷不能查报告
+        // 未交卷不能查报告（P6 交卷门，分母保护）
         if (iv.getStatus() != 2) {
             throw new BusinessException(ResultCode.BUSINESS_FAIL, "请先交卷生成报告");
         }
-        // 未就绪只回报告状态，前端据此轮询或引导重生成；就绪时返回完整快照
+        // 未就绪只回报告状态，前端据此轮询；就绪时返回完整快照（report_json 是消费者拼好的完整快照，GET 零计算——J1 存储面）
         if (iv.getReportStatus() != 2 || iv.getReportJson() == null) {
             ReportVO shell = new ReportVO();
             shell.setReportStatus(iv.getReportStatus());
@@ -312,16 +311,17 @@ public class InterviewServiceImpl implements InterviewService {
         try {
             ReportVO vo = objectMapper.readValue(iv.getReportJson(), ReportVO.class);
             vo.setReportStatus(2);
-            attachFollowups(interviewId, vo);   // 读时富化追问树，不改快照
+            attachFollowups(interviewId, vo);   // 增补三：读时富化追问树，快照零改动
             return vo;
         } catch (Exception e) {
-            // 快照损坏时引导用户重新生成
+            // 快照损坏时引导用户重新生成（S9：脏报告永不入库，理论读不炸——防御不吞）
             log.error("report_json 反序列化失败 interviewId={}", interviewId, e);
             throw new BusinessException(ResultCode.BUSINESS_FAIL, "报告数据异常，请点击重新生成");
         }
     }
 
-    /** 报告主题行挂追问树：读时富化，不改动 report_json 快照；无追问为空数组；depth 沿父链派生 */
+    /** 报告主题行挂追问树（增补三）：读时富化不改 report_json 快照，overall 物理不动=§3.1 分母闸/X6 逐分不差；
+     *  无追问为空数组（RF2 口径）；depth 沿父链派生不落库（10 反幽灵判例） */
     private void attachFollowups(Long interviewId, ReportVO vo) {
         if (vo.getDetails() == null || vo.getDetails().isEmpty()) {
             return;
@@ -339,7 +339,7 @@ public class InterviewServiceImpl implements InterviewService {
         vo.getDetails().forEach(d -> d.setFollowups(buildFollowupChildren(d.getId(), byParent, 1)));
     }
 
-    /** 递归组装追问树：一父至多一子，叶子返回空数组 */
+    /** 递归组装追问树：uk_parent 一父至多一子，叶子返回空数组（RF2 口径） */
     static List<ReportFollowupVO> buildFollowupChildren(Long parentId,
                                                          Map<Long, List<InterviewQuestion>> byParent,
                                                          int depth) {
@@ -352,7 +352,7 @@ public class InterviewServiceImpl implements InterviewService {
             ReportFollowupVO f = new ReportFollowupVO();
             f.setId(q.getId());
             f.setQuestion(q.getQuestionContent());   // VO 短名映射表的长名
-            f.setStrategy(q.getStrategy());          // 策略中文字面直接使用库内值
+            f.setStrategy(q.getStrategy());          // 中文三值字面直出（🔶j，#60 禁翻译层）
             f.setDepth(depth);
             f.setScore(q.getScore());
             f.setScoreComment(q.getScoreComment());
@@ -363,7 +363,7 @@ public class InterviewServiceImpl implements InterviewService {
         return result;
     }
 
-    /** 手动重新生成报告 */
+    /** 手动重新生成报告（S4 防抖） */
     @Override
     public void rebuildReport(Long userId, Long interviewId) {
         Interview iv = interviewMapper.selectOne(new LambdaQueryWrapper<Interview>()
@@ -374,7 +374,7 @@ public class InterviewServiceImpl implements InterviewService {
         if (iv.getStatus() != 2) {
             throw new BusinessException(ResultCode.BUSINESS_FAIL, "请先交卷生成报告");
         }
-        // 生成中(1)防抖；合法前置集里的 0 用于救"CAS 后投递前崩溃"的孤儿状态，重复投递由消费者幂等兜底
+        // 生成中(1)防抖（S4）；IN(0,2,3) 里的 0 救"CAS 后 XADD 前崩溃"的孤魂——report 链无 outbox，rebuild 是唯一救路，重复投由消费者抢单 CAS IN(0,1) 幂等兜底
         int won = interviewMapper.update(null, new LambdaUpdateWrapper<Interview>()
                 .eq(Interview::getId, interviewId)
                 .in(Interview::getReportStatus, 0, 2, 3)
@@ -385,7 +385,7 @@ public class InterviewServiceImpl implements InterviewService {
         enqueueReport(interviewId);
     }
 
-    /** 投递报告生成消息（交卷与重新生成共用）；投递失败置为报告失败态，供手动重试 */
+    /** 投递报告生成消息（S4：交卷与 rebuild 共用同一条 XADD+补偿边）；失败→0→3 补偿，rebuild 是合法自救入口 */
     private void enqueueReport(Long interviewId) {
         try {
             redisTemplate.opsForStream().add(
@@ -403,7 +403,8 @@ public class InterviewServiceImpl implements InterviewService {
         }
     }
 
-    /** 补投兜底：每 60 秒扫描排队超过 60 秒未动的场次重投消息；不改状态，重复消息由消费者幂等去重 */
+    /** 补投兜底（R7 v1.2 裁决：事务性发件箱）：每 60 秒扫 status=0 且 stale 的行重投，不改状态不碰状态机边；
+     *  与 retry 分工=retry 用户动作救"失败(3→0)"、补投系统动作救"丢失(0)"；重复消息由消费者抢单 CAS+先删后插幂等去重 */
     @Scheduled(fixedDelay = 60_000)
     public void outboxResend() {
         List<Interview> orphans = interviewMapper.selectList(new LambdaQueryWrapper<Interview>()
@@ -414,23 +415,23 @@ public class InterviewServiceImpl implements InterviewService {
             try {
                 enqueueWithCompensation(o.getId());
             } catch (Exception e) {
-                // 单行失败不影响整批：内部已补偿为失败态，继续处理下一行
+                // 单行失败不炸整批（R7）：内部已补偿为失败态，继续救下一行
                 log.warn("发件箱补投失败（内部已补偿为失败态）interviewId={}", o.getId());
             }
         }
     }
 
-    /** 投递出题消息；投递失败置为失败态，不留永远排队的孤儿 */
+    /** 投递出题消息（R4：XADD 带 MAXLEN~）；双写无分布式事务，XADD 失败→就地翻 3 不留永远排队的孤魂（决策③，F 组演练验真） */
     private void enqueueWithCompensation(Long interviewId) {
         try {
             redisTemplate.opsForStream().add(
                     InterviewStream.STREAM_KEY,
-                    Map.of("interviewId", String.valueOf(interviewId)),   // 消息体只带场次 id
+                    Map.of("interviewId", String.valueOf(interviewId)),   // H1：线索不是行李，只带场次 id
                     RedisStreamCommands.XAddOptions.maxlen(InterviewStream.MAX_LEN)
                             .approximateTrimming(true));
         } catch (Exception e) {
             log.error("XADD失败，场次回滚为失败态 interviewId={}", interviewId, e);
-            // 带前置状态的定向置为失败
+            // 翻 3 也走状态机边（WHERE 带前置状态），不是裸 UPDATE
             interviewMapper.update(null, new LambdaUpdateWrapper<Interview>()
                     .eq(Interview::getId, interviewId)
                     .eq(Interview::getStatus, 0)

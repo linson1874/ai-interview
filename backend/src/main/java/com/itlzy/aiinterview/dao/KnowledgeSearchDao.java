@@ -8,16 +8,17 @@ import org.springframework.stereotype.Repository;
 import java.util.ArrayList;
 import java.util.List;
 
-/** 题库检索唯一出口：只读审核通过的题目，全项目仅此类可读题库表。
+/** 合同08 K4/K5：题池检索唯一出口（墙二）。主闸：status='approved' 焊死在 SQL 常量里——方法签名上没有 status 参数，
+ *  调用方递不进条子；门框：全项目只有这一个类能读 kb_question；免费可测：SQL 只认数字串，测试用假向量 0 token。
  *  @author 林子阳 */
 @Repository
 public class KnowledgeSearchDao {
 
-    /** 只查 approved 状态的题目，状态闸焊死在 SQL 常量里 */
+    /** topK 截断后、返回前的质量闸（E2：与 <=> 同向，距离<=max 才留） */
     private static final String SELECT_APPROVED =
             "SELECT id, category, difficulty, content, answer_text, tags, embedding <=> ?::vector AS distance " +
                     "FROM kb_question WHERE status = 'approved' ";
-    /** 按标签预过滤 */
+    /** tags 轴预过滤（E1 裁决：方向走 tags，category 只管题型四值，两轴不串） */
     private static final String TAGS_FILTER = "AND tags && ?::text[] ";
     private static final String ORDER_LIMIT = "ORDER BY embedding <=> ?::vector LIMIT ?";
 
@@ -33,7 +34,7 @@ public class KnowledgeSearchDao {
         this.distanceMax = distanceMax;
     }
 
-    /** 向量检索：返回距离不超过阈值的最近 topK 条题目；tags 为空时不过滤；向量维度不匹配时数据库直接报错 */
+    /** 一条检索：返回距离<=max 的最近 topK 条 approved 题；tags 传 null/空=不过滤；查询向量维度≠列定义 → PG 直接报错（V3 维度锁的免费副产品） */
     public List<KbItem> search(String queryVector, List<String> tags) {
         List<Object> args = new ArrayList<>();
         args.add(queryVector);                       // SELECT 中的距离计算参数
@@ -52,7 +53,7 @@ public class KnowledgeSearchDao {
             it.setDifficulty(rs.getInt("difficulty"));
             it.setContent(rs.getString("content"));
             it.setAnswerText(rs.getString("answer_text"));
-            // 标签随检索结果带回
+            // 合同09 决策点 A：方向轴数据源——tags 随检索结果带回（入队映射与将来曲线都吃这口）
             java.sql.Array tagArr = rs.getArray("tags");
             it.setTags(tagArr == null ? List.of() : List.of((String[]) tagArr.getArray()));
             it.setDistance(rs.getDouble("distance"));
@@ -68,9 +69,9 @@ public class KnowledgeSearchDao {
         private String category;
         private Integer difficulty;
         private String content;
-        /** 标准答案知识段，旧行可能为 null */
+        /** 标准答案知识段——ask 链材料主体（工单⑤ #36 裁决）；老行未补时可能 null */
         private String answerText;
-        /** 方向轴标签，空数组表示无标签 */
+        /** 合同09 A：方向轴标签（kb_question.tags）——曲线 tag 轴数据源；空数组=无标签不进方向轴 */
         private List<String> tags;
         private Double distance;
     }
@@ -88,7 +89,7 @@ public class KnowledgeSearchDao {
         return it;
     }
 
-    /** 按 id 读取题目（同样只读 approved 状态） */
+    /** 合同09 A：复习材料一级出口的按 id 读——审核闸同样焊死（题池行降回 draft，材料自动掉到二级 refAnswer） */
     public KbItem selectById(Long id) {
         List<KbItem> rows = pg.query(
                 "SELECT id, category, difficulty, content, answer_text, tags " +

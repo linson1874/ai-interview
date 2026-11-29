@@ -16,7 +16,7 @@ public class Result<T> {
         this.data = data;
     }
 
-    /** 构建响应体，码值统一取自 ResultCode 枚举 */
+    /** 通用装盘入口：码值统一来自 ResultCode 枚举（收口魔法数字） */
     public static <T> Result<T> of(ResultCode resultCode, String msg){
         return new Result<>(resultCode.getCode(),msg,null);
     }

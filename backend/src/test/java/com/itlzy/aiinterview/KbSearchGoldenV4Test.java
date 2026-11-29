@@ -17,8 +17,9 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** 检索质量基线测试（付费，手动跑）：书面 5 + 口语变体 5 的黄金问题集，命中条目必须带答案段。
- *  现行基线写入 docs/eval/v4-baseline.txt，调整阈值前先快照存档，便于 diff 对比。 */
+/** 合同08 V4+#41（付费·10 次 embed·手动跑）：检索质量基线——书面 5 + 口语变体 5，分组命中率是 0.25→0.3 裁定的数据；
+ *  工单⑥新增"实质内容断言"：命中条目必须带 answer_text；距离阈值动作须附基线 diff 存档
+ *  （现行基线写 v4-baseline.txt，改版前手动快照编号存档如 v4-baseline-dm0.25.txt，两份文件同进一个 commit 即自证 diff）。 */
 @SpringBootTest
 class KbSearchGoldenV4Test {
 

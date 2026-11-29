@@ -11,7 +11,8 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** 审核闸测试：未审核（pending）的题目不得被检索命中；同向量距离为 0 可排除阈值干扰。 */
+/** 合同08 V2（免费，0 token）：审核闸硬约束——status='approved' 焊死在 DAO 常量里；
+ *  控制变量：插入行和查询用同一假向量，余弦距离=0 稳过阈值，pending 查不到时唯一解释就是门闸。 */
 @SpringBootTest
 class KnowledgeSearchV2Test {
 

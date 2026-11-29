@@ -26,7 +26,7 @@ public class UserServiceImpl implements UserService {
 
     @Override
     public void register(RegisterDTO dto) {
-        // 用户名查重（逻辑删除条件由框架自动添加）
+        // 规则1：查重（@TableLogic 会自动加 deleted=0 条件，不用手写）
         Long count = userMapper.selectCount(
                 new LambdaQueryWrapper<User>().eq(User::getUsername, dto.getUsername()));
         if (count > 0) {
@@ -44,7 +44,7 @@ public class UserServiceImpl implements UserService {
         try {
             userMapper.insert(user);
         } catch (DuplicateKeyException e) {
-            // 并发兜底：查重之外的唯一索引拦截
+            // 规则4（裁决#2 升为必做）：并发兑底——查重是礼貌拦，uk_username 唯一索引是法律拦
             throw new BusinessException(ResultCode.BUSINESS_FAIL, "用户名已存在");
         }
     }

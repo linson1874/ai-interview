@@ -33,7 +33,7 @@ public class ResumeServiceImpl implements ResumeService {
         this.objectMapper = objectMapper;
     }
 
-    /** 校验并清洗技能列表：去首尾空白、单条限长 20 字、至少一项 */
+    /** 校验并清洗技能列表（合同§2.1）：skills 先 trim 后判，单条>20 字报错，返回清洗后的列表 */
     private List<String> cleanAndValidateSkills(List<String> skills) {
         List<String> cleaned = new ArrayList<>();
         for (String s : skills) {
@@ -51,7 +51,7 @@ public class ResumeServiceImpl implements ResumeService {
         return cleaned;
     }
 
-    /** 技能列表序列化为 JSON 字符串入库 */
+    /** 技能列表序列化为 JSON 字符串（入库方向） */
     private String skillsToJson(List<String> skills) {
         try {
             return objectMapper.writeValueAsString(skills);
@@ -61,7 +61,7 @@ public class ResumeServiceImpl implements ResumeService {
         }
     }
 
-    /** JSON 字符串反序列化为技能列表；读失败视为数据损坏 */
+    /** JSON 字符串→数组（出库方向）；库里值是我们自己写的，读失败=数据被人为改坏，同样兑底 */
     private List<String> jsonToSkills(String json) {
         try {
             return objectMapper.readValue(json, objectMapper.getTypeFactory()
@@ -72,7 +72,7 @@ public class ResumeServiceImpl implements ResumeService {
         }
     }
 
-    /** 按 id+本人查询简历，不存在/他人/已删统一 404 */
+    /** 按"id+本人"查（合同 D1b/D5）：查不到=不存在/别人的/已删，三种成因同一个 404，不留探测信息 */
     private Resume getOwnResumeOr404(Long userId, Long id) {
         Resume resume = resumeMapper.selectOne(
                 new LambdaQueryWrapper<Resume>()
@@ -87,7 +87,7 @@ public class ResumeServiceImpl implements ResumeService {
     @Override
     public void create(Long userId, ResumeSaveDTO dto) {
         Resume resume = new Resume();
-        resume.setUserId(userId);                          // 户主取自凭证用户，不信请求参数
+        resume.setUserId(userId);                          // 户主=凭证用户，绝不来自请求参数
         resume.setRealName(dto.getRealName());
         resume.setTargetJob(dto.getTargetJob());
         resume.setEducation(dto.getEducation());
@@ -112,7 +112,7 @@ public class ResumeServiceImpl implements ResumeService {
 
     @Override
     public void update(Long userId, Long id, ResumeSaveDTO dto) {
-        Resume resume = getOwnResumeOr404(userId, id);        // 先过本人门
+        Resume resume = getOwnResumeOr404(userId, id);        // 第一步：本人门（404 的三种成因在这一句里统一裁决）
 
         resume.setRealName(dto.getRealName());
         resume.setTargetJob(dto.getTargetJob());

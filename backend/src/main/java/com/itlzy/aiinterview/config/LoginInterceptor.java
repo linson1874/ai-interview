@@ -53,7 +53,7 @@ public class LoginInterceptor implements HandlerInterceptor {
         return true;
     }
 
-    /** 返回 401 + code=3；拦截器中手写响应而非抛异常（全局处理器给不出 401） */
+    /** 劝退：HTTP 401 + code=3（合同1）。拦截器里不能"抛异常交全局 handler"——BusinessException handler 返回 HTTP 200 给不出 401，所以手写回执 */
     private boolean reject(HttpServletResponse response) throws Exception {
         response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
         response.setContentType("application/json;charset=UTF-8");
