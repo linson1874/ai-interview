@@ -66,7 +66,7 @@ export interface InterviewCreatedVO {
   interviewId: number
 }
 
-/** 06 §2 + S10：题目项（id 是 07 作答端点 /answer/{qid} 的寻址凭据） */
+/** 06 §2 + S10 + 合同14：主问题项（详情只回显作答进度，不含评分说明或参考答案） */
 export interface QuestionItemVO {
   id: number
   category: '八股' | '项目' | '场景' | 'HR'
@@ -74,16 +74,58 @@ export interface QuestionItemVO {
   question: string
 }
 
+/** 合同14：详情恢复使用独立状态 VO，不污染出题模型的 QuestionItemVO。 */
+export interface InterviewQuestionStateVO {
+  id: number
+  category: '八股' | '项目' | '场景' | 'HR'
+  difficulty: 1 | 2 | 3
+  question: string
+  userAnswer: string | null
+  score: number | null
+  followups: InterviewFollowupStateVO[]
+}
+
+/** 合同14：GET /interview/{id} 读时恢复的已保存追问树节点。 */
+export interface InterviewFollowupStateVO {
+  id: number
+  question: string
+  strategy: '下钻' | '换角度' | '降档'
+  depth: number
+  userAnswer: string | null
+  score: number | null
+  followups: InterviewFollowupStateVO[]
+}
+
+/** 合同14：会话设置回显，便于答题页刷新和从记录继续。 */
+export interface InterviewSessionMetaVO {
+  resumeId: number | null
+  targetRole: string | null
+  roundPlan: { focus: string; difficulty: string }[]
+}
+
 /**
  * 06 §2 + R1：场次轮询面。questions 仅 status=1 时非空（R1 题目窗口条款，
- * 生成中 0/4 与失败 3 时为 null——前端看 status 决定画进度还是画题）
+   * 生成中 0/4、失败 3、已取消 5 时为 null——前端看 status 决定画进度还是画题）
  */
 export interface InterviewDetailVO {
   id: number
-  status: 0 | 1 | 2 | 3 | 4
+  status: 0 | 1 | 2 | 3 | 4 | 5
   questionCount: number
   createTime: string
-  questions: QuestionItemVO[] | null
+  questions: InterviewQuestionStateVO[] | null
+  /** 合同14：所有状态均回传。 */
+  sessionMeta: InterviewSessionMetaVO
+}
+
+/** 面试记录行：列表接口只返回场次元数据，简历岗位由 resumeId 映射。 */
+export interface InterviewListItemVO {
+  id: number
+  status: 0 | 1 | 2 | 3 | 5
+  questionCount: number
+  overallScore: number | null
+  createTime: string
+  resumeId: number | null
+  targetRole: string | null
 }
 
 /** 07 §2：作答请求体（后端 AnswerDTO 镜像：@NotBlank、≤1000 字） */
@@ -123,9 +165,24 @@ export interface ReportDetailVO {
   category: string
   difficulty: number
   question: string
+  /** 合同13草案：面试报告里展示的知识点标签，尚未由后端返回。 */
+  tags?: string[] | null
   userAnswer: string | null
   score: number | null
   scoreComment: string | null
+  followups: ReportFollowupVO[]
+}
+
+/** 07 返回的追问树节点；后端 GET report 会在读取时附上，不写入 report_json。 */
+export interface ReportFollowupVO {
+  id: number
+  question: string
+  strategy: '下钻' | '换角度' | '降档'
+  depth: number
+  score: number | null
+  scoreComment: string | null
+  userAnswer: string | null
+  followups: ReportFollowupVO[]
 }
 
 /** 07 §2 J3/S3：薄弱点（category 四值枚举闸门执法；evidence 引题 id 供前端溯源） */
@@ -133,6 +190,39 @@ export interface WeakPointVO {
   category: '八股' | '项目' | '场景' | 'HR'
   reason: string
   evidence: number[]
+}
+
+/** 合同13草案：评估维度；后端未实现前这些字段允许缺省。 */
+export interface ReportDimensionVO {
+  id: 'technicalAccuracy' | 'logicStructure' | 'fluency'
+  name: string
+  score: number
+  note: string
+}
+
+/** 合同13草案：对整场表现归纳的稳定优势，不附带原题定位。 */
+export interface ReportStrengthVO {
+  id: string
+  title: string
+  summary: string
+}
+
+/** 合同13草案：从整场回答中归纳改进模式，不定位到某一道原题。 */
+export interface ReportImprovementVO {
+  id: string
+  priority: 'high' | 'medium' | 'low'
+  title: string
+  evidenceSummary: string
+  missing: string
+  exampleHeading: string
+  exampleAnswer: string
+}
+
+/** 合同13草案：报告页需要的场次元信息，由报告接口读时补充。 */
+export interface ReportSessionMetaVO {
+  resumeId: number
+  targetJob: string | null
+  createTime: string
 }
 
 /**
@@ -147,6 +237,12 @@ export interface ReportVO {
   summary: string | null
   weakPoints: WeakPointVO[] | null
   details: ReportDetailVO[] | null
+  /** 下列字段属于合同13草案，当前后端可能不返回。 */
+  sessionMeta?: ReportSessionMetaVO | null
+  headline?: string | null
+  dimensions?: ReportDimensionVO[] | null
+  strengths?: ReportStrengthVO[] | null
+  improvements?: ReportImprovementVO[] | null
 }
 
 /**
