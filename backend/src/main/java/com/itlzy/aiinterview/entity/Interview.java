@@ -30,6 +30,10 @@ public class Interview {
 
     private String reportJson;
 
+    private String targetRole;
+
+    private String roundPlan;
+
     @TableField(fill = FieldFill.INSERT)
     private LocalDateTime createTime;
 

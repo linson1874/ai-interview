@@ -64,23 +64,95 @@ public class InterviewServiceImpl implements InterviewService {
 
     @Override
     public InterviewCreateVO create(Long userId, CreateInterviewDTO dto) {
-        // 校验简历归属，不存在或非本人直接 404（复用 03 detail，05 同款先例）
+        Long resumeId = dto.getResumeId();
+        String targetRole = dto.getTargetRole();
+        java.util.List<CreateInterviewDTO.RoundPlanItem> roundPlan = dto.getRoundPlan();
+        Integer count = dto.getCount() == null ? 5 : dto.getCount();   // R4 兑底：未传时缺省 5 题
 
-        // 落库排队态；insert 回填自增 id，供消息体使用（IdType.AUTO，H1）
+        if (resumeId == null) {
+            if (targetRole == null || targetRole.trim().isEmpty()) {
+                throw new BusinessException(ResultCode.PARAM_INVALID, "请指定简历或填写目标岗位");
+            }
+            if (targetRole.trim().length() < 2 || targetRole.trim().length() > 50) {
+                throw new BusinessException(ResultCode.PARAM_INVALID, "目标岗位名称过短或过长");
+            }
+        }
+
+        if (resumeId != null) {
+            // 校验简历归属，不存在或非本人直接 404（复用 03 detail，05 同款先例）
+            try {
+                resumeService.detail(userId, resumeId); // 内部会抛 BusinessException 404
+            } catch (BusinessException e) {
+                if (e.getResultCode().getCode() == ResultCode.NOT_FOUND.getCode()) {
+                    throw new BusinessException(ResultCode.NOT_FOUND, "资源不存在或已删除");
+                }
+                throw e;
+            }
+        }
+
+        String finalTargetRole = null;
+        if (targetRole != null && !targetRole.trim().isEmpty()) {
+            if (targetRole.trim().length() < 2 || targetRole.trim().length() > 50) {
+                throw new BusinessException(ResultCode.PARAM_INVALID, "目标岗位名称过短或过长");
+            }
+            finalTargetRole = targetRole.trim();
+        } else if (resumeId != null) {
+            // 继承简历岗位（创建时读时语义）
+            com.itlzy.aiinterview.vo.ResumeDetailVO resume = resumeService.detail(userId, resumeId);
+            if (resume != null && resume.getTargetJob() != null) {
+                finalTargetRole = resume.getTargetJob();
+            }
+        }
+
+        if (roundPlan != null) {
+            if (roundPlan.size() != count) {
+                throw new BusinessException(ResultCode.PARAM_INVALID, "逐题预设数量须与题目数量一致");
+            }
+            for (CreateInterviewDTO.RoundPlanItem item : roundPlan) {
+                if (item == null) {
+                    throw new BusinessException(ResultCode.PARAM_INVALID, "考察方向不能为空");
+                }
+                if (item.getFocus() == null || item.getFocus().trim().isEmpty()) {
+                    throw new BusinessException(ResultCode.PARAM_INVALID, "考察方向不能为空");
+                }
+                if (item.getFocus().trim().length() > 20) {
+                    throw new BusinessException(ResultCode.PARAM_INVALID, "单个考察方向不能超过20个字");
+                }
+                String diff = item.getDifficulty();
+                if (!("入门".equals(diff) || "标准".equals(diff) || "进阶".equals(diff))) {
+                    throw new BusinessException(ResultCode.PARAM_INVALID, "难度只能是入门、标准或进阶");
+                }
+            }
+        } else {
+            // roundPlan 未提供或 null，视为未提供，允许创建
+        }
+
         Interview interview = new Interview();
         interview.setUserId(userId);
-        interview.setResumeId(dto.getResumeId());
+        interview.setResumeId(resumeId);
         interview.setStatus(0);
-        interview.setQuestionCount(dto.getCount() == null ? 5 : dto.getCount());   // 未传时缺省 5 题
-        interviewMapper.insert(interview);
+        interview.setQuestionCount(count);   // 未传时缺省 5 题（R4）
+        interview.setTargetRole(finalTargetRole);
+        if (roundPlan != null) {
+            for (CreateInterviewDTO.RoundPlanItem item : roundPlan) {
+                item.setFocus(item.getFocus() != null ? item.getFocus().trim() : null);
+            }
+            try {
+                interview.setRoundPlan(objectMapper.writeValueAsString(roundPlan));
+            } catch (Exception e) {
+                throw new BusinessException(ResultCode.BUSINESS_FAIL, "roundPlan 序列化失败");
+            }
+        }
 
-        // 投递出题消息（双写补偿收口在 enqueueWithCompensation，retry 重投复用同一发）
-        enqueueWithCompensation(interview.getId());
+        interviewMapper.insert(interview); // 落库排队态；insert 回填自增 id，供消息体使用（IdType.AUTO，H1）
+        enqueueWithCompensation(interview.getId()); // 投递出题消息（双写补偿收口，retry 重投复用同一发）
 
         InterviewCreateVO vo = new InterviewCreateVO();
         vo.setInterviewId(interview.getId());
         return vo;
     }
+
+
 
     /** 查询场次详情：仅题目就绪状态附带题目列表（合同06 §2 GET，R1 窗口条款） */
     @Override
@@ -98,23 +170,94 @@ public class InterviewServiceImpl implements InterviewService {
         vo.setStatus(interview.getStatus());
         vo.setQuestionCount(interview.getQuestionCount());
         vo.setCreateTime(interview.getCreateTime());
-        // 仅进行中状态附带题目，其余状态前端看 status 分流（R1）
+        // sessionMeta 任意状态都回传（合同14）
+        InterviewSessionMetaVO meta = new InterviewSessionMetaVO();
+        meta.setResumeId(interview.getResumeId());
+        // targetRole 回退：数据库值优先，否则从本人简历恢复
+        String targetRole = interview.getTargetRole();
+        if ((targetRole == null || targetRole.trim().isEmpty()) && interview.getResumeId() != null) {
+            try {
+                com.itlzy.aiinterview.vo.ResumeDetailVO resume = resumeService.detail(userId, interview.getResumeId());
+                if (resume != null && resume.getTargetJob() != null) {
+                    targetRole = resume.getTargetJob();
+                }
+            } catch (Exception e) {
+                // 简历不可读则保持 null
+            }
+        }
+        meta.setTargetRole(targetRole);
+        // roundPlan 未配置返回 []
+        if (interview.getRoundPlan() != null) {
+            try {
+                List<InterviewSessionMetaVO.RoundPlanItemVO> plan = objectMapper.readValue(
+                        interview.getRoundPlan(),
+                        objectMapper.getTypeFactory().constructCollectionType(List.class, InterviewSessionMetaVO.RoundPlanItemVO.class)
+                );
+                meta.setRoundPlan(plan);
+            } catch (Exception e) {
+                meta.setRoundPlan(new ArrayList<>());
+            }
+        } else {
+            meta.setRoundPlan(new ArrayList<>());
+        }
+        vo.setSessionMeta(meta);
         if (interview.getStatus() == 1) {
-            List<QuestionItemVO> items = questionMapper.selectList(new LambdaQueryWrapper<InterviewQuestion>()
-                            .eq(InterviewQuestion::getInterviewId, interviewId)
-                            .isNull(InterviewQuestion::getParentQuestionId)
-                            .orderByAsc(InterviewQuestion::getOrderNo))
-                    .stream().map(q -> {
-                        QuestionItemVO item = new QuestionItemVO();
-                        item.setId(q.getId());               // 07 作答端点的引用键
-                        item.setCategory(q.getCategory());
-                        item.setDifficulty(q.getDifficulty());
-                        item.setQuestion(q.getQuestionContent());   // 表长名回 VO 短名
-                        return item;
-                    }).toList();
-            vo.setQuestions(items);
+            // 仅进行中状态附带题目，其余状态前端看 status 分流（R1）
+            List<InterviewQuestion> allQuestions = questionMapper.selectList(new LambdaQueryWrapper<InterviewQuestion>()
+                    .eq(InterviewQuestion::getInterviewId, interviewId)
+                    .orderByAsc(InterviewQuestion::getOrderNo)
+                    .orderByAsc(InterviewQuestion::getId));
+
+            // 主问题维持 orderNo 顺序；追问树按父子关系读时组装（合同14 §3.1）
+            Map<Long, List<InterviewQuestion>> childrenByParent = new java.util.HashMap<>();
+            List<InterviewQuestionStateVO> mainItems = new ArrayList<>();
+            for (InterviewQuestion q : allQuestions) {
+                if (q.getParentQuestionId() != null) {
+                    childrenByParent.computeIfAbsent(q.getParentQuestionId(), ignored -> new ArrayList<>()).add(q);
+                }
+            }
+            childrenByParent.values().forEach(children -> children.sort(
+                    java.util.Comparator.comparing(InterviewQuestion::getCreateTime,
+                                    java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))
+                            .thenComparing(InterviewQuestion::getId)));
+
+            for (InterviewQuestion q : allQuestions) {
+                if (q.getParentQuestionId() != null) continue;
+                InterviewQuestionStateVO item = new InterviewQuestionStateVO();
+                item.setId(q.getId());               // 07 作答端点 /answer/{qid} 的引用键（06 §2 形状漏项补正）
+                item.setCategory(q.getCategory());
+                item.setDifficulty(q.getDifficulty());
+                item.setQuestion(q.getQuestionContent());   // 表长名回 VO 短名
+                item.setUserAnswer(q.getUserAnswer());
+                item.setScore(q.getScore());
+                item.setFollowups(buildInterviewFollowupStates(q.getId(), childrenByParent, 1));
+                mainItems.add(item);
+            }
+
+            vo.setQuestions(mainItems);
         }
         return vo;
+    }
+
+    /** 详情页追问子节点使用封闭 VO，depth 从父链派生（合同14 §3.1、uk_parent） */
+    private List<InterviewFollowupStateVO> buildInterviewFollowupStates(
+            Long parentId, Map<Long, List<InterviewQuestion>> childrenByParent, int depth) {
+        List<InterviewQuestion> children = childrenByParent.get(parentId);
+        if (children == null || children.isEmpty()) return new ArrayList<>();
+
+        List<InterviewFollowupStateVO> result = new ArrayList<>(children.size());
+        for (InterviewQuestion q : children) {
+            InterviewFollowupStateVO item = new InterviewFollowupStateVO();
+            item.setId(q.getId());
+            item.setQuestion(q.getQuestionContent());
+            item.setStrategy(q.getStrategy());
+            item.setDepth(depth);
+            item.setUserAnswer(q.getUserAnswer());
+            item.setScore(q.getScore());
+            item.setFollowups(buildInterviewFollowupStates(q.getId(), childrenByParent, depth + 1));
+            result.add(item);
+        }
+        return result;
     }
 
     /** 重试失败场次：先 CAS 置回排队态再重投消息，顺序不可反（合同06 H5：3→0 返工边） */
@@ -209,6 +352,8 @@ public class InterviewServiceImpl implements InterviewService {
                 .eq(statusFilter != null, Interview::getStatus, statusFilter)        // 🔶c：4 是内部态不对外筛
                 .orderByDesc(Interview::getCreateTime)
                 .orderByDesc(Interview::getId));
+
+
         return PageVO.of(mpPage, this::toInterviewListItemVO);
     }
 
@@ -235,6 +380,8 @@ public class InterviewServiceImpl implements InterviewService {
         vo.setOverallScore(iv.getOverallScore());
         vo.setCreateTime(iv.getCreateTime());
         vo.setResumeId(iv.getResumeId());
+        vo.setTargetRole(iv.getTargetRole());
+
         return vo;
     }
 

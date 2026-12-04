@@ -15,5 +15,8 @@ public class InterviewDetailVO {
     private LocalDateTime createTime;
 
     /** 生成中（0/4）与失败（3）时为 null——前端看 status 决定画进度还是画题 */
-    private List<QuestionItemVO> questions;
+    private List<InterviewQuestionStateVO> questions;
+
+    /** 场次元数据（合同14）：targetRole/roundPlan，任意状态都回传 */
+    private InterviewSessionMetaVO sessionMeta;
 }

@@ -22,4 +22,7 @@ public class InterviewListItemVO {
     private LocalDateTime createTime;
 
     private Long resumeId;
+
+    private String targetRole;
+
 }

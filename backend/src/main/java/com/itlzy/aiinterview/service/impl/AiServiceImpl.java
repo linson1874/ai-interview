@@ -81,6 +81,19 @@ public class AiServiceImpl implements AiService {
             5. 题干使用中文。
             6. 只输出一个 JSON 对象，禁止输出任何解释文字、前后缀，禁止使用 markdown 代码块符号。
             """;
+
+    /** 无简历专用 system prompt（合同14 L8）：不要求与简历相关，只基于目标岗位和逐题预设 */
+    private static final String SYSTEM_PROMPT_NO_RESUME = """
+            你是应届生技术面试环节的面试官，任务是根据目标岗位和逐题预设生成面试题。
+            规则：
+            1. 只生成面试题，不作答、不闲聊、不解释你的行为。
+            2. 有逐题预设时，每道题严格按第 N 条预设的 focus 方向和 difficulty 难度出题；没有预设时，按目标岗位生成通用面试题。
+            3. category 只能取以下四个值之一：八股、项目、场景、HR；difficulty 取 1（简单）、2（中等）、3（困难）。
+            4. 题目难度需有梯度，禁止全部同档。
+            5. 题干使用中文。
+            6. 不得编造候选人的简历、教育背景、技能或项目经历；禁止声称或暗示“根据你的简历”等未提供材料。
+            7. 只输出一个 JSON 对象，禁止输出任何解释文字、前后缀，禁止使用 markdown 代码块符号。
+            """;
     /** L3 重试的纠错强化句（§3 定稿文案，追加在 system 末尾——重试必须带增量信息） */
     private static final String RETRY_REMINDER =
             "\n上一次输出包含非法内容。本次只输出一个符合 schema 的 JSON 对象，禁止 markdown 代码块，禁止任何解释文字。";
@@ -127,24 +140,38 @@ public class AiServiceImpl implements AiService {
 
     @Override
     public QuestionsVO generateQuestions(Long userId, GenerateDTO dto) {
-        // 门① 归属+取数（G2/03 D5 同源 404，零复制）
-        ResumeDetailVO resume = resumeService.detail(userId, dto.getResumeId());
+        Long resumeId = dto.getResumeId();
         int count = dto.getCount() == null ? DEFAULT_COUNT : dto.getCount();   // R4 兑底
+        String targetRole = dto.getTargetRole();
+        java.util.List<GenerateDTO.RoundPlanItem> roundPlan = dto.getRoundPlan();
 
-        // 拼接用户提示词
-        String user = buildUserPrompt(resume, count);
+        QuestionsVO vo;
+        if (resumeId != null) {
+            // 门① 归属+取数（G2/03 D5 同源 404，零复制）
+            ResumeDetailVO resume = resumeService.detail(userId, resumeId);
+            // 优先使用场次保存的 targetRole，fallback 到简历 targetJob
+            String roleForPrompt = (targetRole != null && !targetRole.trim().isEmpty()) ? targetRole : resume.getTargetJob();
+            // 拼接用户提示词
+            String user = buildUserPrompt(resume, count, roundPlan, roleForPrompt);
+            vo = callAndParse(user, SYSTEM_PROMPT);
+        } else {
+            String user = buildNoResumePrompt(targetRole, count, roundPlan);
+            vo = callAndParse(user, SYSTEM_PROMPT_NO_RESUME);
+        }
+        return vo;
+    }
 
+    private QuestionsVO callAndParse(String user, String systemPrompt) {
         // 门③ 第一发调用 + L2 解析；炸了才进门④（三级漏斗，最多两次上游调用封顶）
-        ChatResponse response = callUpstream(SYSTEM_PROMPT, user, GEN_MAX_TOKENS, null);
+        ChatResponse response = callUpstream(systemPrompt, user, GEN_MAX_TOKENS, null);
         QuestionsSchema schema;
         try {
             schema = outputConverter.convert(response.getResult().getOutput().getText());
         } catch (Exception first) {
             log.warn("出题解析失败(L2未救回)，L3重试一次。首轮原文={}",
                     response.getResult().getOutput().getText(), first);
-
             // 门④ 重试：system 末尾追加纠错句——原样重发=掷骰子
-            response = callUpstream(SYSTEM_PROMPT + RETRY_REMINDER, user, GEN_MAX_TOKENS, null);
+            response = callUpstream(systemPrompt + RETRY_REMINDER, user, GEN_MAX_TOKENS, null);
             try {
                 schema = outputConverter.convert(response.getResult().getOutput().getText());
             } catch (Exception second) {
@@ -153,7 +180,6 @@ public class AiServiceImpl implements AiService {
                 throw new BusinessException(ResultCode.SERVER_ERROR, "AI 出题未成功，请稍后重试");
             }
         }
-
         // 转驳装配：答卷归 questions，model/usage 从响应元数据抄
         QuestionsVO vo = new QuestionsVO();
         vo.setQuestions(schema.getQuestions());
@@ -276,15 +302,47 @@ public class AiServiceImpl implements AiService {
     }
 
     /** §5 user 模板逐字拼接；故意用字符串拼接而非模板引擎：getFormat() 的 JSON Schema 满是花括号，拼接对 {} 绝对免疫 */
-    private String buildUserPrompt(ResumeDetailVO r, int count) {
-        return "候选人简历：\n"
-                + "姓名：" + r.getRealName() + "\n"
-                + "目标岗位：" + nullSafe(r.getTargetJob()) + "\n"
-                + "教育背景：" + nullSafe(r.getEducation()) + "\n"
-                + "专业技能：" + String.join("、", r.getSkills()) + "\n"
-                + "项目与自我介绍：" + nullSafe(r.getSelfIntro()) + "\n"
-                + "请生成 " + count + " 道题。\n"
-                + outputConverter.getFormat();      // = 模板里的 {format} 位
+    private String buildUserPrompt(ResumeDetailVO r, int count, java.util.List<GenerateDTO.RoundPlanItem> roundPlan, String targetRoleOverride) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("候选人简历：\n")
+          .append("姓名：").append(r.getRealName()).append("\n")
+          .append("目标岗位：").append(nullSafe(targetRoleOverride != null ? targetRoleOverride : r.getTargetJob())).append("\n")
+          .append("教育背景：").append(nullSafe(r.getEducation())).append("\n")
+          .append("专业技能：").append(String.join("、", r.getSkills())).append("\n")
+          .append("项目与自我介绍：").append(nullSafe(r.getSelfIntro())).append("\n");
+        if (roundPlan != null && !roundPlan.isEmpty()) {
+            sb.append("逐题预设（第 N 题必须对应第 N 条预设，difficulty 数字映射：入门=1/标准=2/进阶=3）：\n");
+            for (int i = 0; i < roundPlan.size(); i++) {
+                GenerateDTO.RoundPlanItem item = roundPlan.get(i);
+                int diffNum = "入门".equals(item.getDifficulty()) ? 1 : ("标准".equals(item.getDifficulty()) ? 2 : 3);
+                sb.append("  第").append(i + 1).append("题：").append(item.getFocus()).append("，难度").append(item.getDifficulty()).append("(").append(diffNum).append(")\n");
+            }
+        }
+        sb.append("请生成 ").append(count).append(" 道题。\n")
+          .append(outputConverter.getFormat());      // = 模板里的 {format} 位
+        return sb.toString();
+    }
+
+    /** 无简历提示词（合同14 L8 诚实条款）：不伪造简历，带目标岗位和逐题预设 */
+    private String buildNoResumePrompt(String targetRole, int count, java.util.List<GenerateDTO.RoundPlanItem> roundPlan) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("本场为无简历模拟面试，仅基于岗位与逐题预设出题；没有逐题预设时按目标岗位生成通用面试题。\n")
+          .append("候选人未提供简历材料，禁止输出‘根据你的简历’等声称。\n");
+        if (targetRole != null && !targetRole.trim().isEmpty()) {
+            sb.append("目标岗位：").append(targetRole.trim()).append("\n");
+        }
+        if (roundPlan != null && !roundPlan.isEmpty()) {
+            sb.append("逐题预设（第 N 题必须对应第 N 条预设，difficulty 数字映射：入门=1/标准=2/进阶=3）：\n");
+            for (int i = 0; i < roundPlan.size(); i++) {
+                GenerateDTO.RoundPlanItem item = roundPlan.get(i);
+                int diffNum = "入门".equals(item.getDifficulty()) ? 1 : ("标准".equals(item.getDifficulty()) ? 2 : 3);
+                sb.append("  第").append(i + 1).append("题：").append(item.getFocus()).append("，难度")
+                        .append(item.getDifficulty()).append("(").append(diffNum).append(")\n");
+            }
+        }
+        sb.append("请生成 ").append(count).append(" 道题。\n")
+          .append(outputConverter.getFormat());
+        return sb.toString();
     }
 
     /** 空字段拼"（未填写）"而非删整行：整行消失会让模型在"没这栏"和"没填"之间猜谜 */

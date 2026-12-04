@@ -13,6 +13,7 @@ import com.itlzy.aiinterview.service.AiService;
 import com.itlzy.aiinterview.service.ReviewService;
 import com.itlzy.aiinterview.vo.QuestionItemVO;
 import com.itlzy.aiinterview.vo.QuestionsVO;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,17 +37,20 @@ public class InterviewGenConsumer {
     private final InterviewQuestionMapper questionMapper;
     private final AiService aiService;
     private final ReviewService reviewService;
+    private final ObjectMapper objectMapper;
 
     public InterviewGenConsumer(StringRedisTemplate redisTemplate,
                                 InterviewMapper interviewMapper,
                                 InterviewQuestionMapper questionMapper,
                                 AiService aiService,
-                                ReviewService reviewService) {
+                                ReviewService reviewService,
+                                ObjectMapper objectMapper) {
         this.redisTemplate = redisTemplate;
         this.interviewMapper = interviewMapper;
         this.questionMapper = questionMapper;
         this.aiService = aiService;
         this.reviewService = reviewService;
+        this.objectMapper = objectMapper;
     }
 
     /** 启动编排：先建组再认领自己 PEL 挂账（NOGROUP 血案 2026-11-09：同类多 @PostConstruct 执行顺序 JVM 不保证，收口单方法行序编排） */
@@ -164,6 +168,18 @@ public class InterviewGenConsumer {
             GenerateDTO gen = new GenerateDTO();
             gen.setResumeId(interview.getResumeId());
             gen.setCount(interview.getQuestionCount());
+            gen.setTargetRole(interview.getTargetRole());
+            if (interview.getRoundPlan() != null) {
+                try {
+                    List<GenerateDTO.RoundPlanItem> plan = objectMapper.readValue(
+                            interview.getRoundPlan(),
+                            objectMapper.getTypeFactory().constructCollectionType(List.class, GenerateDTO.RoundPlanItem.class)
+                    );
+                    gen.setRoundPlan(plan);
+                } catch (Exception e) {
+                    gen.setRoundPlan(null);
+                }
+            }
             QuestionsVO questions = aiService.generateQuestions(interview.getUserId(), gen);
 
             // ③.5 工单G（#58）：删题前级联清理复习锚——题表物理删除后旧 id 永久失踪，顺序不可反
