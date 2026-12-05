@@ -8,6 +8,7 @@ import type {
   FollowupVO,
   InterviewCreatedVO,
   InterviewDetailVO,
+  InterviewAdvanceVO,
   InterviewListItemVO,
   PageVO,
   ReportVO,
@@ -63,6 +64,12 @@ export async function answerQuestion(
 /** 10 §A：发起追问（~5s，一发生成）。X4 深度顶/X5 场次超限的熔断 code=1 文案由拦截器统一弹 */
 export async function followup(id: number, qid: number, signal?: AbortSignal): Promise<FollowupVO> {
   const res = await http.post<Result<FollowupVO>>(`/interview/${id}/followup/${qid}`, {}, { signal, timeout: 150000 })
+  return res.data.data
+}
+
+/** 合同15：请求服务端推进已评分节点；请求体没有候选人决策字段。 */
+export async function advance(id: number, qid: number, signal?: AbortSignal): Promise<InterviewAdvanceVO> {
+  const res = await http.post<Result<InterviewAdvanceVO>>(`/interview/${id}/advance/${qid}`, undefined, { signal, timeout: 150000 })
   return res.data.data
 }
 

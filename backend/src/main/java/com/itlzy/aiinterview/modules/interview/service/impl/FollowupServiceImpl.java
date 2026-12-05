@@ -13,9 +13,11 @@ import com.itlzy.aiinterview.modules.interview.entity.InterviewQuestion;
 import com.itlzy.aiinterview.modules.interview.mapper.InterviewMapper;
 import com.itlzy.aiinterview.modules.interview.mapper.InterviewQuestionMapper;
 import com.itlzy.aiinterview.modules.interview.service.FollowupService;
+import com.itlzy.aiinterview.modules.interview.service.impl.InterviewWriteService;
 import com.itlzy.aiinterview.modules.interview.FollowupDecision;
 import com.itlzy.aiinterview.modules.knowledgebase.VectorUtils;
 import com.itlzy.aiinterview.modules.interview.vo.FollowupVO;
+import com.itlzy.aiinterview.modules.interview.vo.InterviewProgressVO;
 import com.itlzy.aiinterview.modules.ai.vo.UsageVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
@@ -25,6 +27,8 @@ import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.openai.api.ResponseFormat;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+
+import java.util.List;
 
 /** 追问主流程（合同10 §6 端点步）。门序即宪法：归属→状态→判分→幂等→深度→熔断→来源→落库，
  *  404 只出现在归属边（A/#55 三把尺）；成本纪律：所有付费调用（检索 embedding 除外）都在幂等与两道熔断之后（B 顺序）。
@@ -80,6 +84,7 @@ public class FollowupServiceImpl implements FollowupService {
     private final EmbeddingModel embeddingModel;
     private final ChatClient chatClient;
     private final FollowupProperties props;
+    private final InterviewWriteService interviewWriteService;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public FollowupServiceImpl(InterviewMapper interviewMapper,
@@ -87,13 +92,15 @@ public class FollowupServiceImpl implements FollowupService {
                                KnowledgeSearchDao searchDao,
                                EmbeddingModel embeddingModel,
                                ChatClient chatClient,
-                               FollowupProperties props) {
+                               FollowupProperties props,
+                               InterviewWriteService interviewWriteService) {
         this.interviewMapper = interviewMapper;
         this.questionMapper = questionMapper;
         this.searchDao = searchDao;
         this.embeddingModel = embeddingModel;
         this.chatClient = chatClient;
         this.props = props;
+        this.interviewWriteService = interviewWriteService;
     }
 
     @Override
@@ -106,6 +113,9 @@ public class FollowupServiceImpl implements FollowupService {
         }
         if (own.getStatus() != 1) {
             throw new BusinessException(ResultCode.BUSINESS_FAIL, "已交卷，不可追问");
+        }
+        if (Integer.valueOf(1).equals(own.getAnswerFlowVersion())) {
+            throw new BusinessException(ResultCode.BUSINESS_FAIL, "本场由面试官自动推进");
         }
 
         // ② 父题门（X7 归属边 404；未判分不进决策器——没有信号不驱动转移）
@@ -170,6 +180,107 @@ public class FollowupServiceImpl implements FollowupService {
         InterviewQuestion saved = insertFollowup(interviewId, parent, strategy,
                 llm.question, "llm", null);
         return toVO(saved, depth + 1, llm.usage);
+    }
+
+    /** 合同15：新流程的追问生成在锁外执行，结果只在场次仍进行中且父题仍为当前决策节点时落库。 */
+    @Override
+    public FollowupVO generateAutomatic(Long userId, Long interviewId, Long questionId) {
+        Interview own = interviewMapper.selectOne(new LambdaQueryWrapper<Interview>()
+                .eq(Interview::getId, interviewId)
+                .eq(Interview::getUserId, userId));
+        if (own == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "资源不存在或已删除");
+        }
+        if (own.getStatus() != 1) {
+            throw new BusinessException(ResultCode.BUSINESS_FAIL, "已交卷，不可追问");
+        }
+        if (!Integer.valueOf(1).equals(own.getAnswerFlowVersion())) {
+            throw new BusinessException(ResultCode.BUSINESS_FAIL, "当前场次不支持自动推进");
+        }
+
+        List<InterviewQuestion> questions = questionMapper.selectList(new LambdaQueryWrapper<InterviewQuestion>()
+                .eq(InterviewQuestion::getInterviewId, interviewId)
+                .orderByAsc(InterviewQuestion::getOrderNo)
+                .orderByAsc(InterviewQuestion::getId));
+        InterviewQuestion parent = questions.stream()
+                .filter(question -> questionId.equals(question.getId()))
+                .findFirst()
+                .orElseThrow(() -> new BusinessException(ResultCode.NOT_FOUND, "资源不存在或已删除"));
+        if (parent.getScore() == null) {
+            throw new BusinessException(ResultCode.BUSINESS_FAIL, "该题尚未判分，无法追问");
+        }
+        InterviewQuestion existing = questions.stream()
+                .filter(question -> questionId.equals(question.getParentQuestionId()))
+                .findFirst()
+                .orElse(null);
+        int depth = depthOf(parent, questions);
+        if (existing != null) {
+            return toVO(existing, depth + 1, null);
+        }
+        InterviewProgressVO progress = InterviewProgressResolver.resolve(questions, props.getMaxPerInterview());
+        if (!"FOLLOWUP_DECISION".equals(progress.getPhase())
+                || !questionId.equals(progress.getActiveQuestionId())) {
+            throw new BusinessException(ResultCode.BUSINESS_FAIL, "请先完成当前问题");
+        }
+
+        FollowupStrategy strategy = FollowupDecision.decide(parent.getScore(), depth);
+        if (strategy.isStop()) {
+            throw new BusinessException(ResultCode.BUSINESS_FAIL, "当前节点无需追问");
+        }
+        long used = questions.stream().filter(question -> question.getParentQuestionId() != null).count();
+        if (used >= props.getMaxPerInterview()) {
+            throw new BusinessException(ResultCode.BUSINESS_FAIL, "本场追问次数已达上限");
+        }
+
+        InterviewQuestion root = parent;
+        while (root.getParentQuestionId() != null) {
+            Long rootId = root.getParentQuestionId();
+            root = questions.stream().filter(question -> rootId.equals(question.getId())).findFirst()
+                    .orElseThrow(() -> new BusinessException(ResultCode.BUSINESS_FAIL, "追问链数据异常，请反馈"));
+        }
+
+        KnowledgeSearchDao.KbItem hit = strategy == FollowupStrategy.SCAFFOLD ? null : trySearchFromPool(parent);
+        String content;
+        String source;
+        Long kbQuestionId;
+        UsageVO usage = null;
+        if (hit != null) {
+            content = hit.getContent();
+            source = "kb";
+            kbQuestionId = hit.getId();
+        } else {
+            LlmResult llm = generateByLlm(root, parent, strategy);
+            content = llm.question;
+            source = "llm";
+            kbQuestionId = null;
+            usage = llm.usage;
+        }
+
+        InterviewQuestion saved;
+        try {
+            saved = interviewWriteService.saveSequentialFollowup(userId, interviewId, parent,
+                    strategy.label(), content, source, kbQuestionId);
+        } catch (DuplicateKeyException duplicate) {
+            saved = questionMapper.selectOne(new LambdaQueryWrapper<InterviewQuestion>()
+                    .eq(InterviewQuestion::getInterviewId, interviewId)
+                    .eq(InterviewQuestion::getParentQuestionId, questionId));
+            if (saved == null) {
+                throw duplicate;
+            }
+        }
+        return toVO(saved, depth + 1, usage);
+    }
+
+    private int depthOf(InterviewQuestion question, List<InterviewQuestion> questions) {
+        int depth = 0;
+        InterviewQuestion current = question;
+        while (current.getParentQuestionId() != null) {
+            Long parentId = current.getParentQuestionId();
+            current = questions.stream().filter(item -> parentId.equals(item.getId())).findFirst()
+                    .orElseThrow(() -> new BusinessException(ResultCode.BUSINESS_FAIL, "追问链数据异常，请反馈"));
+            depth++;
+        }
+        return depth;
     }
 
     /** C 题池优先：top1 视为"父题孪生"排除，其余取首个 difficulty≥父题 的命中；

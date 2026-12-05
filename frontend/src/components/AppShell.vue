@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { useRoute, useRouter } from 'vue-router'
+import { computed } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { getNickname, logout } from '@/api/auth'
 
 // 内部区外壳（导航与版式；不含业务逻辑）。
@@ -7,6 +8,10 @@ import { getNickname, logout } from '@/api/auth'
 // 徽章双态：待回填（后端已就绪，前端页面未做）/ 未开发（前后端皆无）。
 const route = useRoute()
 const router = useRouter()
+const isResumeListPage = computed(() => route.path === '/resumes')
+const isResumeAnalysisPage = computed(() => /^\/resumes\/\d+\/analysis$/.test(route.path))
+const isInterviewReportPage = computed(() => /^\/interviews\/\d+\/report$/.test(route.path))
+const isLightWorkspace = computed(() => isResumeListPage.value || isResumeAnalysisPage.value || isInterviewReportPage.value || ['/interviews/new', '/interviews', '/review'].includes(route.path))
 
 async function onLogout(): Promise<void> {
   await logout()
@@ -17,16 +22,17 @@ type NavItem = {
   index: string
   label: string
   zone: string
+  icon: 'resume' | 'interview' | 'records' | 'review' | 'knowledge'
   to?: string
   badge?: '待回填' | '未开发'
 }
 
 const items: NavItem[] = [
-  { index: '01', label: '我的简历', zone: '简历区', to: '/resumes' },
-  { index: '02', label: '开始面试', zone: '面试区', to: '/interviews/new' },
-  { index: '03', label: '面试报告', zone: '报告区', badge: '待回填' },
-  { index: '04', label: '复习队列', zone: '练习区', badge: '待回填' },
-  { index: '05', label: '知识问答', zone: '练习区', badge: '待回填' },
+  { index: '01', label: '我的简历', zone: '简历区', icon: 'resume', to: '/resumes' },
+  { index: '02', label: '模拟面试', zone: '面试区', icon: 'interview', to: '/interviews/new' },
+  { index: '03', label: '面试记录', zone: '面试区', icon: 'records', to: '/interviews' },
+  { index: '04', label: '复习', zone: '练习区', icon: 'review', to: '/review' },
+  { index: '05', label: '知识问答', zone: '练习区', icon: 'knowledge', badge: '未开发' },
 ]
 
 const nickname = getNickname()
@@ -38,35 +44,58 @@ function currentZone(path: string): string {
 </script>
 
 <template>
-  <div class="shell">
+  <div class="shell" :class="{ 'shell--workspace': isLightWorkspace }">
     <aside class="shell__rail">
-      <div class="shell__brand">
+      <div v-if="isLightWorkspace" class="shell__brand shell__brand--resume">
+        <span class="shell__brand-mark" aria-hidden="true"><i /><i /><i /></span>
+        <strong>AI 面试助手</strong>
+      </div>
+      <div v-else class="shell__brand">
         <span class="shell__brand-latin">AI</span>
         <span class="shell__brand-cn">面试系统</span>
       </div>
 
-      <p class="shell__rail-label">导览目录</p>
+      <p class="shell__rail-label">{{ isLightWorkspace ? '工作台' : '导览目录' }}</p>
 
       <nav class="shell__nav" aria-label="导览目录">
         <template v-for="item in items" :key="item.index">
-          <RouterLink
-            v-if="item.to"
-            :to="item.to"
+          <component
+            :is="item.to ? RouterLink : 'span'"
             class="shell__item"
-            active-class="shell__item--on"
+            :class="{ 'shell__item--off': !item.to, 'shell__item--on': (item.to === '/resumes' && isResumeAnalysisPage) || (item.to === '/interviews' && isInterviewReportPage) }"
+            :to="item.to"
+            :active-class="item.to ? 'shell__item--on' : undefined"
           >
-            <span class="shell__index">{{ item.index }}</span>
+            <svg v-if="isLightWorkspace" class="shell__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <template v-if="item.icon === 'resume'">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                <path d="M14 2v6h6M8 13h8M8 17h6" />
+              </template>
+              <template v-else-if="item.icon === 'interview'">
+                <rect x="9" y="2" width="6" height="12" rx="3" />
+                <path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8" />
+              </template>
+              <template v-else-if="item.icon === 'records'">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 7v5l3 2M5.6 5.6 4 4" />
+              </template>
+              <template v-else-if="item.icon === 'review'">
+                <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+                <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+              </template>
+              <template v-else>
+                <circle cx="12" cy="12" r="9" />
+                <path d="M9.6 9a2.4 2.4 0 1 1 4.3 1.5c-.9 1-1.9 1.3-1.9 2.8M12 17h.01" />
+              </template>
+            </svg>
+            <span v-else class="shell__index">{{ item.index }}</span>
             <span class="shell__label">{{ item.label }}</span>
-          </RouterLink>
-          <span v-else class="shell__item shell__item--off">
-            <span class="shell__index">{{ item.index }}</span>
-            <span class="shell__label">{{ item.label }}</span>
-            <span class="shell__badge">{{ item.badge }}</span>
-          </span>
+            <span v-if="item.badge" class="shell__badge">{{ item.badge }}</span>
+          </component>
         </template>
       </nav>
 
-      <div class="shell__legend">
+      <div v-if="!isLightWorkspace" class="shell__legend">
         <p class="shell__legend-label">分区</p>
         <ul class="shell__zones">
           <li><i class="shell__dot shell__dot--resume"></i>简历区</li>
@@ -77,10 +106,20 @@ function currentZone(path: string): string {
       </div>
 
       <p class="shell__colophon">练习区 · 导览图</p>
+      <div v-if="isLightWorkspace" class="shell__profile">
+        <span class="shell__profile-avatar" aria-hidden="true">
+          {{ nickname ? nickname.charAt(0) : '我' }}
+        </span>
+        <span class="shell__profile-copy">
+          <strong>{{ nickname || '我的账号' }}</strong>
+          <small>当前账号</small>
+        </span>
+        <button class="shell__profile-logout" type="button" @click="onLogout">退出</button>
+      </div>
     </aside>
 
     <div class="shell__main">
-      <header class="shell__bar">
+      <header v-if="!isLightWorkspace" class="shell__bar">
         <p class="shell__crumb">导览图 / {{ currentZone(route.path) }}</p>
         <div class="shell__user">
           <span v-if="nickname" class="shell__who">{{ nickname }}</span>
@@ -348,5 +387,215 @@ function currentZone(path: string): string {
   min-width: 0;
   padding: 30px 36px 40px;
   background: var(--zoo-water);
+}
+
+/* Resume, interview setup, and review share the light-blue workbench shell. */
+.shell--workspace {
+  grid-template-columns: 236px minmax(0, 1fr);
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+.shell--workspace .shell__rail {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  gap: 0;
+  padding: 26px 16px 22px;
+  border-right: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.shell--workspace .shell__brand--resume {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  border: 0;
+  font-size: 13px;
+}
+
+.shell__brand-mark {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
+  place-content: center;
+  border: 1px solid #2563eb;
+}
+
+.shell__brand-mark i {
+  display: inline-block;
+  width: 2px;
+  margin: 0 1px;
+  background: #2563eb;
+}
+
+.shell__brand-mark i:nth-child(1) { height: 5px; }
+.shell__brand-mark i:nth-child(2) { height: 11px; }
+.shell__brand-mark i:nth-child(3) { height: 7px; }
+
+.shell--workspace .shell__rail-label {
+  margin: 38px 10px 12px;
+  color: #94a3b8;
+}
+
+.shell--workspace .shell__nav {
+  gap: 4px;
+}
+
+.shell--workspace .shell__item {
+  height: 42px;
+  padding: 0 12px;
+  border-radius: 10px;
+  color: #64748b;
+}
+
+.shell--workspace .shell__item:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.shell--workspace .shell__item--on,
+.shell--workspace .shell__item--on:hover {
+  background: rgba(37, 99, 235, 0.12);
+  color: #2563eb;
+}
+
+.shell--workspace .shell__item--on::before {
+  top: 10px;
+  bottom: 10px;
+  background: #1d4ed8;
+}
+
+.shell--workspace .shell__index {
+  color: inherit;
+  opacity: 0.72;
+}
+
+.shell--workspace .shell__icon {
+  display: block;
+  width: 17px;
+  height: 17px;
+  flex: 0 0 auto;
+}
+
+.shell--workspace .shell__label {
+  font-size: 13px;
+}
+
+.shell--workspace .shell__badge {
+  border-color: #dbeafe;
+  background: #eff6ff;
+  color: #475569;
+}
+
+.shell--workspace .shell__colophon {
+  display: none;
+}
+
+.shell__profile {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: auto;
+  padding: 16px 10px 0;
+  border-top: 1px solid #e2e8f0;
+}
+
+.shell__profile-avatar {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(37, 99, 235, 0.14);
+  color: #2563eb;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.shell__profile-copy {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.shell__profile-copy strong {
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shell__profile-copy small {
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+.shell__profile-logout {
+  margin-left: auto;
+  padding: 5px 0 5px 8px;
+  border: 0;
+  background: transparent;
+  color: #64748b;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.shell__profile-logout:hover {
+  color: #0f172a;
+}
+
+.shell__profile-logout:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+.shell--workspace .shell__content {
+  padding: 0;
+  background:
+    linear-gradient(135deg, rgba(59, 130, 246, 0.055) 0%, rgba(59, 130, 246, 0) 46%),
+    radial-gradient(56% 72% at 6% 4%, rgba(59, 130, 246, 0.055) 0%, rgba(59, 130, 246, 0) 70%),
+    #f8fafc;
+}
+
+@media (max-width: 980px) {
+  .shell--workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .shell--workspace .shell__rail {
+    position: static;
+    height: auto;
+    padding: 14px 18px;
+    border-right: 0;
+    border-bottom: 1px solid #e2e8f0;
+  }
+
+  .shell--workspace .shell__rail-label {
+    display: none;
+  }
+
+  .shell--workspace .shell__nav {
+    display: flex;
+    gap: 6px;
+    margin-top: 14px;
+    overflow-x: auto;
+  }
+
+  .shell--workspace .shell__item {
+    flex: 0 0 auto;
+  }
+
+  .shell--workspace .shell__item--on::before {
+    display: none;
+  }
+
+  .shell__profile {
+    display: none;
+  }
 }
 </style>

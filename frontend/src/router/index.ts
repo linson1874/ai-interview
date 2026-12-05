@@ -24,6 +24,12 @@ const router = createRouter({
       meta: { requiresAuth: true },
     },
     {
+      path: '/resumes/:id/analysis',
+      name: 'resume-analysis',
+      component: () => import('@/views/resume/ResumeAnalysisView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
       path: '/resumes/:id/edit',
       name: 'resume-edit',
       component: () => import('@/views/resume/ResumeEditView.vue'),
@@ -36,10 +42,16 @@ const router = createRouter({
       meta: { requiresAuth: true },
     },
     {
+      path: '/interviews',
+      name: 'interview-records',
+      component: () => import('@/views/interview/InterviewRecordsView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
       path: '/interviews/:id/answer',
       name: 'interview-answer',
       component: () => import('@/views/interview/InterviewAnswerView.vue'),
-      meta: { requiresAuth: true },
+      meta: { requiresAuth: true, fullscreen: true },
     },
     {
       path: '/interviews/:id/report',

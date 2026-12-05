@@ -22,6 +22,9 @@ public class Interview {
 
     private Integer questionCount;
 
+    /** 合同15：NULL 保持既有场次流程；1 启用顺序作答与自动追问。 */
+    private Integer answerFlowVersion;
+
     private BigDecimal overallScore;
 
     private String summary;

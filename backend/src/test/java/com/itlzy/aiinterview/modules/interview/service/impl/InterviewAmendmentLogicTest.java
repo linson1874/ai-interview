@@ -7,6 +7,8 @@ import com.itlzy.aiinterview.modules.interview.entity.Interview;
 import com.itlzy.aiinterview.modules.interview.entity.InterviewQuestion;
 import com.itlzy.aiinterview.modules.interview.mapper.InterviewMapper;
 import com.itlzy.aiinterview.modules.interview.mapper.InterviewQuestionMapper;
+import com.itlzy.aiinterview.modules.interview.service.FollowupService;
+import com.itlzy.aiinterview.modules.interview.service.impl.InterviewWriteService;
 import com.itlzy.aiinterview.modules.ai.service.AiService;
 import com.itlzy.aiinterview.modules.resume.service.ResumeService;
 import com.itlzy.aiinterview.modules.review.service.ReviewService;
@@ -137,7 +139,10 @@ class InterviewAmendmentLogicTest {
                 mock(AiService.class),
                 mock(StringRedisTemplate.class),
                 mock(ObjectMapper.class),
-                mock(ReviewService.class));
+                mock(ReviewService.class),
+                mock(InterviewWriteService.class),
+                mock(FollowupService.class),
+                mock(com.itlzy.aiinterview.modules.interview.config.FollowupProperties.class));
     }
 
     private Interview own(int status) {

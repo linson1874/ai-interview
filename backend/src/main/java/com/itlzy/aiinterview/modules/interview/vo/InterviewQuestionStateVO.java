@@ -10,6 +10,7 @@ public class InterviewQuestionStateVO {
     private Long id;
     private String category;
     private Integer difficulty;
+
     private String question;
     private String userAnswer;
     private Integer score;

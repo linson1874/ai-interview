@@ -9,7 +9,9 @@ import com.itlzy.aiinterview.modules.resume.service.ResumeService;
 import com.itlzy.aiinterview.modules.ai.converter.LenientQuestionsConverter;
 import com.itlzy.aiinterview.modules.ai.converter.LenientReportConverter;
 import com.itlzy.aiinterview.modules.ai.converter.LenientScoringConverter;
-import com.itlzy.aiinterview.vo.*;
+import com.itlzy.aiinterview.modules.ai.vo.*;
+import com.itlzy.aiinterview.modules.interview.vo.WeakPointVO;
+import com.itlzy.aiinterview.modules.resume.vo.ResumeDetailVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatResponse;
@@ -19,8 +21,12 @@ import org.springframework.ai.openai.api.ResponseFormat;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /** 大模型调用实现：对话/出题/评分/报告，统一输出解析与闸门校验。
  *  @author 林子阳 */
@@ -140,56 +146,155 @@ public class AiServiceImpl implements AiService {
 
     @Override
     public QuestionsVO generateQuestions(Long userId, GenerateDTO dto) {
+        return generateQuestions(userId, dto, false);
+    }
+
+    @Override
+    public QuestionsVO generateSequentialQuestions(Long userId, GenerateDTO dto) {
+        return generateQuestions(userId, dto, true);
+    }
+
+    private QuestionsVO generateQuestions(Long userId, GenerateDTO dto, boolean sequentialFlow) {
         Long resumeId = dto.getResumeId();
         int count = dto.getCount() == null ? DEFAULT_COUNT : dto.getCount();   // R4 兑底
         String targetRole = dto.getTargetRole();
         java.util.List<GenerateDTO.RoundPlanItem> roundPlan = dto.getRoundPlan();
+        validateRoundPlan(roundPlan, count);
+        boolean fixedOpening = sequentialFlow && resumeId == null;
+        int firstRound = fixedOpening ? 2 : 1;
+        int generatedCount = Math.max(0, count - firstRound + 1);
+        if (generatedCount == 0) {
+            QuestionsVO empty = new QuestionsVO();
+            empty.setQuestions(new ArrayList<>());
+            return empty;
+        }
 
-        QuestionsVO vo;
+        String user;
+        String systemPrompt;
         if (resumeId != null) {
             // 门① 归属+取数（G2/03 D5 同源 404，零复制）
             ResumeDetailVO resume = resumeService.detail(userId, resumeId);
             // 优先使用场次保存的 targetRole，fallback 到简历 targetJob
             String roleForPrompt = (targetRole != null && !targetRole.trim().isEmpty()) ? targetRole : resume.getTargetJob();
             // 拼接用户提示词
-            String user = buildUserPrompt(resume, count, roundPlan, roleForPrompt);
-            vo = callAndParse(user, SYSTEM_PROMPT);
+            user = buildUserPrompt(resume, generatedCount, roundPlan, roleForPrompt, firstRound, count);
+            systemPrompt = SYSTEM_PROMPT;
         } else {
-            String user = buildNoResumePrompt(targetRole, count, roundPlan);
-            vo = callAndParse(user, SYSTEM_PROMPT_NO_RESUME);
+            user = buildNoResumePrompt(targetRole, generatedCount, roundPlan, firstRound, count);
+            systemPrompt = SYSTEM_PROMPT_NO_RESUME;
+        }
+        return callAndParse(user, systemPrompt, generatedCount, firstRound, roundPlan,
+                roundPlan != null && !roundPlan.isEmpty(), resumeId != null);
+    }
+
+    private QuestionsVO callAndParse(String user, String systemPrompt, int expectedCount, int firstRound,
+                                     List<GenerateDTO.RoundPlanItem> roundPlan, boolean hasPlan,
+                                     boolean resumeProvided) {
+        // 合同15：结构、槽位、focus/difficulty 校验均属于 L2；失败后只给一次带纠错信息的 L3。
+        ChatResponse response = callUpstream(systemPrompt, user, GEN_MAX_TOKENS, null);
+        QuestionsSchema schema;
+        try {
+            schema = parseAndValidateQuestions(response, expectedCount, firstRound, roundPlan, hasPlan, resumeProvided);
+        } catch (Exception first) {
+            log.warn("出题解析或槽位校验失败，L3重试一次。首轮原文={}",
+                    response.getResult().getOutput().getText(), first);
+            // 门④ 重试：system 末尾追加纠错句和槽位约束——原样重发=掷骰子
+            response = callUpstream(systemPrompt + RETRY_REMINDER, user, GEN_MAX_TOKENS, null);
+            try {
+                schema = parseAndValidateQuestions(response, expectedCount, firstRound, roundPlan, hasPlan, resumeProvided);
+            } catch (Exception second) {
+                log.error("出题重试后仍未通过校验，原文全文={}",
+                        response.getResult().getOutput().getText(), second);
+                throw new BusinessException(ResultCode.SERVER_ERROR, "AI 出题顺序异常，请稍后重试");
+            }
+        }
+
+        // 转驳装配：答卷归 questions，model/usage 从响应元数据抄
+        QuestionsVO vo = new QuestionsVO();
+        List<QuestionItemVO> items = new ArrayList<>();
+        schema.getQuestions().stream()
+                .sorted(Comparator.comparing(QuestionItemSchema::getRoundNo))
+                .forEach(item -> {
+                    QuestionItemVO question = new QuestionItemVO();
+                    question.setRoundNo(item.getRoundNo());
+                    question.setCategory(item.getCategory());
+                    question.setDifficulty(item.getDifficulty());
+                    question.setQuestion(item.getQuestion());
+                    items.add(question);
+                });
+        vo.setQuestions(items);
+        vo.setModel(response.getMetadata().getModel());
+        Usage usage = response.getMetadata().getUsage();
+        if (usage != null) {
+            UsageVO usageVO = new UsageVO();
+            usageVO.setPromptTokens(usage.getPromptTokens());
+            usageVO.setCompletionTokens(usage.getCompletionTokens());
+            vo.setUsage(usageVO);
         }
         return vo;
     }
 
-    private QuestionsVO callAndParse(String user, String systemPrompt) {
-        // 门③ 第一发调用 + L2 解析；炸了才进门④（三级漏斗，最多两次上游调用封顶）
-        ChatResponse response = callUpstream(systemPrompt, user, GEN_MAX_TOKENS, null);
-        QuestionsSchema schema;
-        try {
-            schema = outputConverter.convert(response.getResult().getOutput().getText());
-        } catch (Exception first) {
-            log.warn("出题解析失败(L2未救回)，L3重试一次。首轮原文={}",
-                    response.getResult().getOutput().getText(), first);
-            // 门④ 重试：system 末尾追加纠错句——原样重发=掷骰子
-            response = callUpstream(systemPrompt + RETRY_REMINDER, user, GEN_MAX_TOKENS, null);
-            try {
-                schema = outputConverter.convert(response.getResult().getOutput().getText());
-            } catch (Exception second) {
-                log.error("出题重试后仍失败，畸形原文全文={}",
-                        response.getResult().getOutput().getText(), second);
-                throw new BusinessException(ResultCode.SERVER_ERROR, "AI 出题未成功，请稍后重试");
+    private QuestionsSchema parseAndValidateQuestions(ChatResponse response, int expectedCount, int firstRound,
+                                                      List<GenerateDTO.RoundPlanItem> roundPlan,
+                                                      boolean hasPlan, boolean resumeProvided) {
+        QuestionsSchema schema = outputConverter.convert(response.getResult().getOutput().getText());
+        List<QuestionItemSchema> questions = schema == null ? null : schema.getQuestions();
+        if (questions == null || questions.size() != expectedCount) {
+            throw new IllegalArgumentException("题目数量与待生成槽位不一致");
+        }
+        Set<Integer> expected = IntStream.range(firstRound, firstRound + expectedCount)
+                .boxed().collect(Collectors.toSet());
+        Set<Integer> actual = questions.stream().map(QuestionItemSchema::getRoundNo)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        if (actual.size() != questions.size() || !actual.equals(expected)) {
+            throw new IllegalArgumentException("roundNo 集合缺失、重复或越界");
+        }
+        for (QuestionItemSchema question : questions) {
+            if (question.getCategory() == null || !CATEGORIES.contains(question.getCategory())
+                    || question.getDifficulty() == null || question.getDifficulty() < 1 || question.getDifficulty() > 3
+                    || question.getQuestion() == null || question.getQuestion().isBlank()) {
+                throw new IllegalArgumentException("题目字段缺失或值域不合法");
+            }
+            if (hasPlan) {
+                int index = question.getRoundNo() - 1;
+                if (index < 0 || index >= roundPlan.size()) {
+                    throw new IllegalArgumentException("roundNo 超出逐题预设范围");
+                }
+                GenerateDTO.RoundPlanItem planned = roundPlan.get(index);
+                if (planned == null || !Objects.equals(question.getFocus(), planned.getFocus())
+                        || question.getDifficulty() != difficultyNumber(planned.getDifficulty())) {
+                    throw new IllegalArgumentException("模型题目与逐题预设不一致");
+                }
+                if (resumeProvided && question.getRoundNo() == 1
+                        && "HR/行为开场".equals(planned.getFocus())
+                        && !"HR".equals(question.getCategory())) {
+                    throw new IllegalArgumentException("HR/行为开场题的 category 必须为 HR");
+                }
             }
         }
-        // 转驳装配：答卷归 questions，model/usage 从响应元数据抄
-        QuestionsVO vo = new QuestionsVO();
-        vo.setQuestions(schema.getQuestions());
-        vo.setModel(response.getMetadata().getModel());
-        Usage usage = response.getMetadata().getUsage();
-        UsageVO usageVO = new UsageVO();
-        usageVO.setPromptTokens(usage.getPromptTokens());
-        usageVO.setCompletionTokens(usage.getCompletionTokens());
-        vo.setUsage(usageVO);
-        return vo;
+        return schema;
+    }
+
+    private int difficultyNumber(String difficulty) {
+        return switch (difficulty == null ? "" : difficulty) {
+            case "入门" -> 1;
+            case "标准" -> 2;
+            case "进阶" -> 3;
+            default -> -1;
+        };
+    }
+
+    private void validateRoundPlan(List<GenerateDTO.RoundPlanItem> roundPlan, int count) {
+        if (roundPlan == null) return;
+        if (roundPlan.size() != count) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "逐题预设数量须与题目数量一致");
+        }
+        for (GenerateDTO.RoundPlanItem item : roundPlan) {
+            if (item == null || item.getFocus() == null || item.getFocus().isBlank()
+                    || item.getFocus().length() > 20 || difficultyNumber(item.getDifficulty()) < 0) {
+                throw new BusinessException(ResultCode.PARAM_INVALID, "逐题预设内容不合法");
+            }
+        }
     }
 
     @Override
@@ -302,7 +407,9 @@ public class AiServiceImpl implements AiService {
     }
 
     /** §5 user 模板逐字拼接；故意用字符串拼接而非模板引擎：getFormat() 的 JSON Schema 满是花括号，拼接对 {} 绝对免疫 */
-    private String buildUserPrompt(ResumeDetailVO r, int count, java.util.List<GenerateDTO.RoundPlanItem> roundPlan, String targetRoleOverride) {
+    private String buildUserPrompt(ResumeDetailVO r, int count,
+                                  java.util.List<GenerateDTO.RoundPlanItem> roundPlan,
+                                  String targetRoleOverride, int firstRound, int totalCount) {
         StringBuilder sb = new StringBuilder();
         sb.append("候选人简历：\n")
           .append("姓名：").append(r.getRealName()).append("\n")
@@ -311,20 +418,26 @@ public class AiServiceImpl implements AiService {
           .append("专业技能：").append(String.join("、", r.getSkills())).append("\n")
           .append("项目与自我介绍：").append(nullSafe(r.getSelfIntro())).append("\n");
         if (roundPlan != null && !roundPlan.isEmpty()) {
-            sb.append("逐题预设（第 N 题必须对应第 N 条预设，difficulty 数字映射：入门=1/标准=2/进阶=3）：\n");
-            for (int i = 0; i < roundPlan.size(); i++) {
-                GenerateDTO.RoundPlanItem item = roundPlan.get(i);
-                int diffNum = "入门".equals(item.getDifficulty()) ? 1 : ("标准".equals(item.getDifficulty()) ? 2 : 3);
-                sb.append("  第").append(i + 1).append("题：").append(item.getFocus()).append("，难度").append(item.getDifficulty()).append("(").append(diffNum).append(")\n");
+            sb.append("逐题预设（focus 必须逐字回显，roundNo 对应题号，difficulty 数字映射：入门=1/标准=2/进阶=3）：\n");
+            for (int roundNo = firstRound; roundNo <= totalCount; roundNo++) {
+                GenerateDTO.RoundPlanItem item = roundPlan.get(roundNo - 1);
+                int diffNum = difficultyNumber(item.getDifficulty());
+                sb.append("  第").append(roundNo).append("题：").append(item.getFocus()).append("，难度").append(item.getDifficulty()).append("(").append(diffNum).append(")\n");
             }
         }
-        sb.append("请生成 ").append(count).append(" 道题。\n")
-          .append(outputConverter.getFormat());      // = 模板里的 {format} 位
+        sb.append("每道题必须输出 roundNo/category/difficulty/question");
+        if (roundPlan != null && !roundPlan.isEmpty()) sb.append("，并输出 focus");
+        sb.append("。返回数组可以乱序，roundNo 必须恰好覆盖第 ").append(firstRound)
+                .append(" 至第 ").append(totalCount).append(" 题。\n")
+          .append("请生成 ").append(count).append(" 道题。\n")
+          .append(buildQuestionOutputFormat(roundPlan != null && !roundPlan.isEmpty(), firstRound));
         return sb.toString();
     }
 
     /** 无简历提示词（合同14 L8 诚实条款）：不伪造简历，带目标岗位和逐题预设 */
-    private String buildNoResumePrompt(String targetRole, int count, java.util.List<GenerateDTO.RoundPlanItem> roundPlan) {
+    private String buildNoResumePrompt(String targetRole, int count,
+                                       java.util.List<GenerateDTO.RoundPlanItem> roundPlan,
+                                       int firstRound, int totalCount) {
         StringBuilder sb = new StringBuilder();
         sb.append("本场为无简历模拟面试，仅基于岗位与逐题预设出题；没有逐题预设时按目标岗位生成通用面试题。\n")
           .append("候选人未提供简历材料，禁止输出‘根据你的简历’等声称。\n");
@@ -333,16 +446,27 @@ public class AiServiceImpl implements AiService {
         }
         if (roundPlan != null && !roundPlan.isEmpty()) {
             sb.append("逐题预设（第 N 题必须对应第 N 条预设，difficulty 数字映射：入门=1/标准=2/进阶=3）：\n");
-            for (int i = 0; i < roundPlan.size(); i++) {
-                GenerateDTO.RoundPlanItem item = roundPlan.get(i);
-                int diffNum = "入门".equals(item.getDifficulty()) ? 1 : ("标准".equals(item.getDifficulty()) ? 2 : 3);
-                sb.append("  第").append(i + 1).append("题：").append(item.getFocus()).append("，难度")
+            for (int roundNo = firstRound; roundNo <= totalCount; roundNo++) {
+                GenerateDTO.RoundPlanItem item = roundPlan.get(roundNo - 1);
+                int diffNum = difficultyNumber(item.getDifficulty());
+                sb.append("  第").append(roundNo).append("题：").append(item.getFocus()).append("，难度")
                         .append(item.getDifficulty()).append("(").append(diffNum).append(")\n");
             }
         }
-        sb.append("请生成 ").append(count).append(" 道题。\n")
-          .append(outputConverter.getFormat());
+        sb.append("每道题必须输出 roundNo/category/difficulty/question");
+        if (roundPlan != null && !roundPlan.isEmpty()) sb.append("，并输出 focus");
+        sb.append("。返回数组可以乱序，roundNo 必须恰好覆盖第 ").append(firstRound)
+                .append(" 至第 ").append(totalCount).append(" 题。\n")
+          .append("请生成 ").append(count).append(" 道题。\n")
+          .append(buildQuestionOutputFormat(roundPlan != null && !roundPlan.isEmpty(), firstRound));
         return sb.toString();
+    }
+
+    private String buildQuestionOutputFormat(boolean includeFocus, int firstRound) {
+        String item = includeFocus
+                ? "{\"roundNo\":" + firstRound + ",\"focus\":\"逐题预设原文\",\"category\":\"八股|项目|场景|HR\",\"difficulty\":1,\"question\":\"中文题干\"}"
+                : "{\"roundNo\":" + firstRound + ",\"category\":\"八股|项目|场景|HR\",\"difficulty\":1,\"question\":\"中文题干\"}";
+        return "只输出 JSON 对象，格式为 {\"questions\":[" + item + "]}。";
     }
 
     /** 空字段拼"（未填写）"而非删整行：整行消失会让模型在"没这栏"和"没填"之间猜谜 */

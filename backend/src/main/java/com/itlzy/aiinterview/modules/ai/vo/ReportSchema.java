@@ -1,5 +1,7 @@
 package com.itlzy.aiinterview.modules.ai.vo;
 
+import com.itlzy.aiinterview.modules.interview.vo.WeakPointVO;
+
 import lombok.Data;
 
 import java.util.List;

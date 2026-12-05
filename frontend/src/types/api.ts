@@ -113,8 +113,21 @@ export interface InterviewDetailVO {
   questionCount: number
   createTime: string
   questions: InterviewQuestionStateVO[] | null
+  /** 合同15：仅 answer_flow_version=1 且 status=1 时返回。 */
+  progress: InterviewProgressVO | null
   /** 合同14：所有状态均回传。 */
   sessionMeta: InterviewSessionMetaVO
+}
+
+export interface InterviewProgressVO {
+  activeQuestionId: number | null
+  phase: 'ANSWER' | 'FOLLOWUP_DECISION' | 'COMPLETE'
+}
+
+export interface InterviewAdvanceVO {
+  action: 'ASK_FOLLOWUP' | 'ADVANCE_MAIN' | 'COMPLETE'
+  followup: FollowupVO | null
+  progress: InterviewProgressVO
 }
 
 /** 面试记录行：列表接口只返回场次元数据，简历岗位由 resumeId 映射。 */

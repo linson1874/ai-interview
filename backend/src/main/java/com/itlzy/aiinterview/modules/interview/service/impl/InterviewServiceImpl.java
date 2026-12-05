@@ -11,13 +11,19 @@ import com.itlzy.aiinterview.modules.interview.dto.AnswerDTO;
 import com.itlzy.aiinterview.modules.interview.dto.CreateInterviewDTO;
 import com.itlzy.aiinterview.modules.interview.entity.Interview;
 import com.itlzy.aiinterview.modules.interview.entity.InterviewQuestion;
+import com.itlzy.aiinterview.modules.interview.FollowupDecision;
+import com.itlzy.aiinterview.modules.interview.FollowupStrategy;
 import com.itlzy.aiinterview.modules.interview.mapper.InterviewMapper;
 import com.itlzy.aiinterview.modules.interview.mapper.InterviewQuestionMapper;
 import com.itlzy.aiinterview.modules.ai.service.AiService;
+import com.itlzy.aiinterview.modules.ai.vo.ScoringSchema;
+import com.itlzy.aiinterview.common.PageVO;
 import com.itlzy.aiinterview.modules.interview.service.InterviewService;
+import com.itlzy.aiinterview.modules.interview.service.FollowupService;
 import com.itlzy.aiinterview.modules.resume.service.ResumeService;
+import com.itlzy.aiinterview.modules.interview.vo.*;
 import com.itlzy.aiinterview.modules.review.service.ReviewService;
-import com.itlzy.aiinterview.vo.*;
+import com.itlzy.aiinterview.modules.resume.vo.ResumeDetailVO;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.connection.RedisStreamCommands;
@@ -45,6 +51,9 @@ public class InterviewServiceImpl implements InterviewService {
     private final ObjectMapper objectMapper;
     private final StringRedisTemplate redisTemplate;   // String 序列化，消息体肉眼可读
     private final ReviewService reviewService;         // 复习入队钩子（内部自吞异常，不影响主链）
+    private final InterviewWriteService interviewWriteService;
+    private final FollowupService followupService;
+    private final com.itlzy.aiinterview.modules.interview.config.FollowupProperties followupProperties;
 
     public InterviewServiceImpl(InterviewMapper interviewMapper,
                                 InterviewQuestionMapper questionMapper,
@@ -52,7 +61,10 @@ public class InterviewServiceImpl implements InterviewService {
                                 AiService aiService,
                                 StringRedisTemplate redisTemplate,
                                 ObjectMapper objectMapper,
-                                ReviewService reviewService) {
+                                ReviewService reviewService,
+                                InterviewWriteService interviewWriteService,
+                                FollowupService followupService,
+                                com.itlzy.aiinterview.modules.interview.config.FollowupProperties followupProperties) {
         this.interviewMapper = interviewMapper;
         this.questionMapper = questionMapper;
         this.resumeService = resumeService;
@@ -60,6 +72,9 @@ public class InterviewServiceImpl implements InterviewService {
         this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper;
         this.reviewService = reviewService;
+        this.interviewWriteService = interviewWriteService;
+        this.followupService = followupService;
+        this.followupProperties = followupProperties;
     }
 
     @Override
@@ -132,8 +147,13 @@ public class InterviewServiceImpl implements InterviewService {
         interview.setResumeId(resumeId);
         interview.setStatus(0);
         interview.setQuestionCount(count);   // 未传时缺省 5 题（R4）
+        interview.setAnswerFlowVersion(1);   // 合同15：新场次启用服务端顺序流程
         interview.setTargetRole(finalTargetRole);
         if (roundPlan != null) {
+            if (resumeId == null && !roundPlan.isEmpty()) {
+                roundPlan.get(0).setFocus("无简历开场");
+                roundPlan.get(0).setDifficulty("入门");
+            }
             for (CreateInterviewDTO.RoundPlanItem item : roundPlan) {
                 item.setFocus(item.getFocus() != null ? item.getFocus().trim() : null);
             }
@@ -235,7 +255,14 @@ public class InterviewServiceImpl implements InterviewService {
             }
 
             vo.setQuestions(mainItems);
+            if (Integer.valueOf(1).equals(interview.getAnswerFlowVersion())) {
+                vo.setProgress(InterviewProgressResolver.resolve(allQuestions, followupProperties.getMaxPerInterview()));
+            }
         }
+        if (interview.getStatus() != 1 || !Integer.valueOf(1).equals(interview.getAnswerFlowVersion())) {
+            vo.setProgress(null);
+        }
+
         return vo;
     }
 
@@ -303,10 +330,15 @@ public class InterviewServiceImpl implements InterviewService {
         }
 
         // 先落答案并清空旧分（S2：评分窗口绝不出现"新答案旧分数"）
-        questionMapper.update(null, new LambdaUpdateWrapper<InterviewQuestion>()
-                .eq(InterviewQuestion::getId, questionId)
-                .set(InterviewQuestion::getUserAnswer, dto.getAnswer())
-                .set(InterviewQuestion::getScore, null));
+        if (Integer.valueOf(1).equals(own.getAnswerFlowVersion())) {
+            q = interviewWriteService.saveAnswer(userId, interviewId, questionId, dto.getAnswer());
+        } else {
+            questionMapper.update(null, new LambdaUpdateWrapper<InterviewQuestion>()
+                    .eq(InterviewQuestion::getId, questionId)
+                    .set(InterviewQuestion::getUserAnswer, dto.getAnswer())
+                    .set(InterviewQuestion::getScore, null));
+            q.setUserAnswer(dto.getAnswer());
+        }
 
         // 调用大模型评分（约 10 秒）；失败走降级边——答案保留、score 留 null（J1）
         ScoringSchema scored;
@@ -319,12 +351,19 @@ public class InterviewServiceImpl implements InterviewService {
         }
 
         // 评分回写带一致性闸：WHERE user_answer=被评原文（S2），期间重交则 0 行命中丢弃迟到评分（P9 stale 分支）
-        int fresh = questionMapper.update(null, new LambdaUpdateWrapper<InterviewQuestion>()
-                .eq(InterviewQuestion::getId, questionId)
-                .eq(InterviewQuestion::getUserAnswer, dto.getAnswer())
-                .set(InterviewQuestion::getScore, scored.getScore())
-                .set(InterviewQuestion::getScoreComment, scored.getComment())
-                .set(InterviewQuestion::getRefAnswer, scored.getRefAnswer()));
+        // 合同15：版本1另外在场次行锁内检查状态与 score IS NULL，旧流程沿用上面的原文闸。
+        int fresh;
+        if (Integer.valueOf(1).equals(own.getAnswerFlowVersion())) {
+            fresh = interviewWriteService.saveScore(userId, interviewId, questionId, dto.getAnswer(),
+                    scored.getScore(), scored.getComment(), scored.getRefAnswer()) ? 1 : 0;
+        } else {
+            fresh = questionMapper.update(null, new LambdaUpdateWrapper<InterviewQuestion>()
+                    .eq(InterviewQuestion::getId, questionId)
+                    .eq(InterviewQuestion::getUserAnswer, dto.getAnswer())
+                    .set(InterviewQuestion::getScore, scored.getScore())
+                    .set(InterviewQuestion::getScoreComment, scored.getComment())
+                    .set(InterviewQuestion::getRefAnswer, scored.getRefAnswer()));
+        }
         if (fresh == 0) {
             log.warn("stale 评分丢弃 questionId={}", questionId);
             // 静默丢弃会欺骗客户端，改为显式报错（S13 类推）
@@ -426,15 +465,121 @@ public class InterviewServiceImpl implements InterviewService {
         if (own == null) {
             throw new BusinessException(ResultCode.NOT_FOUND, "资源不存在或已删除");
         }
-        // 仅进行中可交卷，CAS 防抖与 retry 同构（06 §1 预埋边）
-        int won = interviewMapper.update(null, new LambdaUpdateWrapper<Interview>()
-                .eq(Interview::getId, id)
-                .eq(Interview::getStatus, 1)
-                .set(Interview::getStatus, 2));
-        if (won == 0) {
-            throw new BusinessException(ResultCode.BUSINESS_FAIL, "已交卷或场次未完成，请勿重复提交");
+        if (Integer.valueOf(1).equals(own.getAnswerFlowVersion())) {
+            interviewWriteService.finishSequential(userId, id);
+        } else {
+            // 仅进行中可交卷，CAS 防抖与 retry 同构（06 §1 预埋边）
+            int won = interviewMapper.update(null, new LambdaUpdateWrapper<Interview>()
+                    .eq(Interview::getId, id)
+                    .eq(Interview::getStatus, 1)
+                    .set(Interview::getStatus, 2));
+            if (won == 0) {
+                throw new BusinessException(ResultCode.BUSINESS_FAIL, "已交卷或场次未完成，请勿重复提交");
+            }
         }
         enqueueReport(id);   // 投递报告生成消息
+    }
+
+    /** 合同15：推进当前已评分节点，由流程控制器统一执行追问决策。 */
+    @Override
+    public InterviewAdvanceVO advance(Long userId, Long interviewId, Long questionId) {
+        Interview interview = interviewMapper.selectOne(new LambdaQueryWrapper<Interview>()
+                .eq(Interview::getId, interviewId)
+                .eq(Interview::getUserId, userId));
+        if (interview == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "资源不存在或已删除");
+        }
+        if (interview.getStatus() != 1) {
+            throw new BusinessException(ResultCode.BUSINESS_FAIL, "已交卷，不可推进");
+        }
+        if (!Integer.valueOf(1).equals(interview.getAnswerFlowVersion())) {
+            throw new BusinessException(ResultCode.BUSINESS_FAIL, "当前场次不支持自动推进");
+        }
+        InterviewQuestion parent = questionMapper.selectOne(new LambdaQueryWrapper<InterviewQuestion>()
+                .eq(InterviewQuestion::getId, questionId)
+                .eq(InterviewQuestion::getInterviewId, interviewId));
+        if (parent == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "资源不存在或已删除");
+        }
+        if (parent.getScore() == null) {
+            throw new BusinessException(ResultCode.BUSINESS_FAIL, "该题尚未判分，无法推进");
+        }
+        InterviewQuestion existing = questionMapper.selectOne(new LambdaQueryWrapper<InterviewQuestion>()
+                .eq(InterviewQuestion::getInterviewId, interviewId)
+                .eq(InterviewQuestion::getParentQuestionId, questionId));
+        if (existing != null) {
+            return advanceFollowupResult(existing, interviewId);
+        }
+
+        List<InterviewQuestion> questions = questionMapper.selectList(new LambdaQueryWrapper<InterviewQuestion>()
+                .eq(InterviewQuestion::getInterviewId, interviewId)
+                .orderByAsc(InterviewQuestion::getOrderNo)
+                .orderByAsc(InterviewQuestion::getId));
+        int depth = questionDepth(parent, questions);
+        FollowupStrategy strategy = FollowupDecision.decide(parent.getScore(), depth);
+        if (strategy.isStop() || countFollowups(questions) >= followupProperties.getMaxPerInterview()) {
+            InterviewProgressVO progress = InterviewProgressResolver.resolve(
+                    questions, followupProperties.getMaxPerInterview());
+            InterviewAdvanceVO result = new InterviewAdvanceVO();
+            result.setAction(progress.getActiveQuestionId() == null ? "COMPLETE" : "ADVANCE_MAIN");
+            result.setProgress(progress);
+            return result;
+        }
+        InterviewProgressVO progress = InterviewProgressResolver.resolve(
+                questions, followupProperties.getMaxPerInterview());
+        if (!"FOLLOWUP_DECISION".equals(progress.getPhase())
+                || !questionId.equals(progress.getActiveQuestionId())) {
+            throw new BusinessException(ResultCode.BUSINESS_FAIL, "请先完成当前问题");
+        }
+
+        FollowupVO followup = followupService.generateAutomatic(userId, interviewId, questionId);
+        InterviewAdvanceVO result = new InterviewAdvanceVO();
+        result.setAction("ASK_FOLLOWUP");
+        result.setFollowup(followup);
+        List<InterviewQuestion> latest = questionMapper.selectList(new LambdaQueryWrapper<InterviewQuestion>()
+                .eq(InterviewQuestion::getInterviewId, interviewId)
+                .orderByAsc(InterviewQuestion::getOrderNo)
+                .orderByAsc(InterviewQuestion::getId));
+        result.setProgress(InterviewProgressResolver.resolve(latest, followupProperties.getMaxPerInterview()));
+        return result;
+    }
+
+    private InterviewAdvanceVO advanceFollowupResult(InterviewQuestion child, Long interviewId) {
+        InterviewAdvanceVO result = new InterviewAdvanceVO();
+        result.setAction("ASK_FOLLOWUP");
+        FollowupVO followup = new FollowupVO();
+        followup.setQuestionId(child.getId());
+        followup.setQuestion(child.getQuestionContent());
+        followup.setStrategy(child.getStrategy());
+        followup.setSource(child.getSource());
+        followup.setDepth(questionDepth(child, questionMapper.selectList(new LambdaQueryWrapper<InterviewQuestion>()
+                .eq(InterviewQuestion::getInterviewId, interviewId))));
+        result.setFollowup(followup);
+        List<InterviewQuestion> latest = questionMapper.selectList(new LambdaQueryWrapper<InterviewQuestion>()
+                .eq(InterviewQuestion::getInterviewId, interviewId)
+                .orderByAsc(InterviewQuestion::getOrderNo)
+                .orderByAsc(InterviewQuestion::getId));
+        result.setProgress(InterviewProgressResolver.resolve(latest, followupProperties.getMaxPerInterview()));
+        return result;
+    }
+
+    private int questionDepth(InterviewQuestion question, List<InterviewQuestion> questions) {
+        Map<Long, InterviewQuestion> byId = questions.stream()
+                .collect(Collectors.toMap(InterviewQuestion::getId, item -> item));
+        int depth = 0;
+        InterviewQuestion current = question;
+        while (current.getParentQuestionId() != null) {
+            current = byId.get(current.getParentQuestionId());
+            if (current == null) {
+                throw new BusinessException(ResultCode.BUSINESS_FAIL, "追问链数据异常，请反馈");
+            }
+            depth++;
+        }
+        return depth;
+    }
+
+    private long countFollowups(List<InterviewQuestion> questions) {
+        return questions.stream().filter(question -> question.getParentQuestionId() != null).count();
     }
 
     /** 查询报告：按报告生成状态分级返回（合同07 §2） */

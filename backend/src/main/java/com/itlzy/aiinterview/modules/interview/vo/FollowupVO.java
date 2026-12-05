@@ -1,5 +1,7 @@
 package com.itlzy.aiinterview.modules.interview.vo;
 
+import com.itlzy.aiinterview.modules.ai.vo.UsageVO;
+
 import lombok.Data;
 
 /** 追问回执（合同10 A/E）。source 不进候选人话术但进响应体供前端审计展示（C 标注裁决的"API 不标"指不做降级提示文案，字段本身是数据） */

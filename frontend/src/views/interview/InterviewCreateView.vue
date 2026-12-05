@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getResume, pageResumes } from '@/api/resume'
 import { createInterview, retryInterview } from '@/api/interview'
@@ -16,13 +16,13 @@ const router = useRouter()
 const route = useRoute()
 
 const resumes = ref<ResumeListItemVO[]>([])
-const form = ref<{ resumeId: number | null; count: number }>({ resumeId: null, count: 5 })
+const form = ref<{ resumeId: number | null; count: number }>({ resumeId: null, count: 1 })
 const selectedInputAid = ref<'text' | 'speech-to-text'>('text')
 const selectedCategory = ref<Category>('tech')
 const selectedRoleId = ref('agent')
 const customRole = ref('')
 const selectedPreset = ref<Preset>('quick')
-const rounds = ref<Round[]>([{ focus: '岗位能力', difficulty: '标准' }])
+const rounds = ref<Round[]>([{ focus: '无简历开场', difficulty: '入门' }])
 const submitting = ref(false)
 const canSubmit = computed(() => !submitting.value)
 
@@ -60,7 +60,7 @@ const selectedRoleName = computed(() => {
 const selectedResume = computed(() => resumes.value.find((resume) => resume.id === form.value.resumeId))
 const resumeLabel = computed(() => selectedResume.value?.realName ?? '尚未选择简历')
 
-const focusOptions = ['岗位能力', '项目陈述', '背景动机', '项目深挖', '技术基础', '场景分析', 'HR 面', '行为面试']
+const focusOptions = ['无简历开场', 'HR/行为开场', '岗位基础能力', '岗位场景分析', '项目经历深挖', '综合场景解决', '岗位能力', '项目陈述', '背景动机', '项目深挖', '技术基础', '场景分析', 'HR 面', '行为面试']
 const difficultyOptions: Difficulty[] = ['入门', '标准', '进阶']
 const presetRounds: Record<Exclude<Preset, 'custom'>, Round[]> = {
   quick: [{ focus: '岗位能力', difficulty: '标准' }],
@@ -69,9 +69,11 @@ const presetRounds: Record<Exclude<Preset, 'custom'>, Round[]> = {
     { focus: '项目深挖', difficulty: '进阶' },
   ],
   full: [
-    { focus: '岗位能力', difficulty: '标准' },
-    { focus: '项目深挖', difficulty: '进阶' },
-    { focus: 'HR 面', difficulty: '入门' },
+    { focus: 'HR/行为开场', difficulty: '入门' },
+    { focus: '岗位基础能力', difficulty: '标准' },
+    { focus: '岗位场景分析', difficulty: '标准' },
+    { focus: '项目经历深挖', difficulty: '进阶' },
+    { focus: '综合场景解决', difficulty: '标准' },
   ],
 }
 
@@ -146,18 +148,46 @@ function chooseCategory(category: Category): void {
 function choosePreset(preset: Exclude<Preset, 'custom'>): void {
   selectedPreset.value = preset
   rounds.value = presetRounds[preset].map((round) => ({ ...round }))
+  form.value.count = rounds.value.length
+  normalizeNoResumePlan()
 }
 
+function normalizeNoResumePlan(): void {
+  if (form.value.resumeId !== null || rounds.value.length === 0) return
+  rounds.value[0] = { focus: '无简历开场', difficulty: '入门' }
+}
+
+function changeCount(delta: number): void {
+  const next = Math.max(1, Math.min(10, form.value.count + delta))
+  if (next === form.value.count) return
+  form.value.count = next
+  selectedPreset.value = 'custom'
+  if (rounds.value.length > next) rounds.value.splice(next)
+  while (rounds.value.length < next) rounds.value.push({ focus: '岗位能力', difficulty: '标准' })
+  normalizeNoResumePlan()
+}
+
+watch(() => form.value.resumeId, (resumeId) => {
+  if (resumeId === null) normalizeNoResumePlan()
+  else if (rounds.value[0]?.focus === '无简历开场') {
+    const preset = selectedPreset.value === 'custom' ? null : presetRounds[selectedPreset.value][0]
+    rounds.value[0] = preset ? { ...preset } : { focus: '岗位能力', difficulty: '标准' }
+  }
+})
+
 function addRound(): void {
-  if (rounds.value.length >= 5) return
+  if (rounds.value.length >= 10) return
   rounds.value.push({ focus: '岗位能力', difficulty: '标准' })
+  form.value.count = rounds.value.length
   selectedPreset.value = 'custom'
 }
 
 function removeRound(index: number): void {
-  if (rounds.value.length <= 1) return
+  if (rounds.value.length <= 1 || (form.value.resumeId === null && index === 0)) return
   rounds.value.splice(index, 1)
+  form.value.count = rounds.value.length
   selectedPreset.value = 'custom'
+  normalizeNoResumePlan()
 }
 
 function updateDifficulty(index: number, difficulty: Difficulty): void {
@@ -168,15 +198,10 @@ function updateDifficulty(index: number, difficulty: Difficulty): void {
 
 async function onSubmit(): Promise<void> {
   if (!canSubmit.value) return
+  normalizeNoResumePlan()
+  if (rounds.value.length !== form.value.count) return
   submitting.value = true
   try {
-    // 保证 rounds 长度与 count 一致
-    while (rounds.value.length < form.value.count) {
-      rounds.value.push({ focus: '岗位能力', difficulty: '标准' })
-    }
-    if (rounds.value.length > form.value.count) {
-      rounds.value.splice(form.value.count)
-    }
     const roundPlan = rounds.value.map(r => ({ focus: r.focus, difficulty: r.difficulty }))
     interviewId.value = await createInterview({
       resumeId: form.value.resumeId,
@@ -340,8 +365,8 @@ async function onRetryGeneration(): Promise<void> {
                 <span class="check-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m20 6-11 11-5-5" /></svg></span>
               </button>
               <button type="button" class="preset-card" :class="{ 'preset-card--selected': selectedPreset === 'full' }" :aria-pressed="selectedPreset === 'full'" @click="choosePreset('full')">
-                <span class="preset-card__top"><strong>完整模拟</strong><i>3 轮</i></span>
-                <span class="preset-card__description">岗位能力 · 项目深挖 · HR 面</span>
+                <span class="preset-card__top"><strong>完整模拟</strong><i>5 题</i></span>
+                <span class="preset-card__description">HR 开场 · 岗位基础 · 场景分析 · 项目深挖 · 综合解决</span>
                 <span class="check-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m20 6-11 11-5-5" /></svg></span>
               </button>
             </div>
@@ -353,9 +378,9 @@ async function onRetryGeneration(): Promise<void> {
                 <span class="section-kicker">04 / SESSION</span>
                 <h2 id="rounds-title">本场轮次</h2>
               </div>
-              <button class="add-round" type="button" :disabled="rounds.length >= 5" @click="addRound">
+              <button class="add-round" type="button" :disabled="rounds.length >= 10" @click="addRound">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-                添加一轮 <span>{{ rounds.length }}/5</span>
+                添加一轮 <span>{{ rounds.length }}/10</span>
               </button>
             </header>
 
@@ -379,9 +404,9 @@ async function onRetryGeneration(): Promise<void> {
                 <span>题目数量</span>
                 <div class="stepper" role="group" aria-label="题目数量">
                   <!-- 拍板六：1-10 镜像合同 count（06 §1.1 场次属性，T9：retry 沿用原值） -->
-                  <button type="button" aria-label="减少题目数量" :disabled="form.count <= 1" @click="form.count--">−</button>
+                  <button type="button" aria-label="减少题目数量" :disabled="form.count <= 1" @click="changeCount(-1)">−</button>
                   <output aria-live="polite">{{ form.count }} <small>题</small></output>
-                  <button type="button" aria-label="增加题目数量" :disabled="form.count >= 10" @click="form.count++">+</button>
+                  <button type="button" aria-label="增加题目数量" :disabled="form.count >= 10" @click="changeCount(1)">+</button>
                 </div>
               </div>
             </div>
@@ -391,20 +416,20 @@ async function onRetryGeneration(): Promise<void> {
                 <div class="round-card__top">
                   <span class="round-number">{{ String(index + 1).padStart(2, '0') }}</span>
                   <label :for="`round-focus-${index}`">考察方向</label>
-                  <select :id="`round-focus-${index}`" v-model="round.focus" class="round-focus" @change="selectedPreset = 'custom'">
+                  <select :id="`round-focus-${index}`" v-model="round.focus" class="round-focus" :disabled="form.resumeId === null && index === 0" @change="selectedPreset = 'custom'">
                     <option v-for="focus in focusOptions" :key="focus" :value="focus">{{ focus }}</option>
                   </select>
                   <span class="difficulty-label">难度</span>
                   <div class="difficulty-control" role="group" :aria-label="`第 ${index + 1} 轮难度`">
-                    <button v-for="difficulty in difficultyOptions" :key="difficulty" type="button" :class="{ 'is-active': round.difficulty === difficulty }" :aria-pressed="round.difficulty === difficulty" @click="updateDifficulty(index, difficulty)">{{ difficulty }}</button>
+                    <button v-for="difficulty in difficultyOptions" :key="difficulty" type="button" :disabled="form.resumeId === null && index === 0" :class="{ 'is-active': round.difficulty === difficulty }" :aria-pressed="round.difficulty === difficulty" @click="updateDifficulty(index, difficulty)">{{ difficulty }}</button>
                   </div>
-                  <button class="remove-round" type="button" :disabled="rounds.length <= 1" :aria-label="`删除第 ${index + 1} 轮`" @click="removeRound(index)">
+                  <button class="remove-round" type="button" :disabled="rounds.length <= 1 || (form.resumeId === null && index === 0)" :aria-label="`删除第 ${index + 1} 轮`" @click="removeRound(index)">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m5 5v6m4-6v6" /></svg>
                   </button>
                 </div>
               </article>
             </div>
-            <p class="setup-note">AI 面试目前通过文字交流；语音听写只辅助填写文本，不会与 AI 语音对话。</p>
+            <p class="setup-note">{{ form.resumeId === null ? '第 1 题为固定开场介绍；其余题目可配置。' : 'AI 面试目前通过文字交流；语音听写只辅助填写文本，不会与 AI 语音对话。' }}</p>
           </section>
         </form>
 

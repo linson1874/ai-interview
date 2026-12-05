@@ -1,10 +1,11 @@
 package com.itlzy.aiinterview.modules.interview.controller;
 
+import com.itlzy.aiinterview.common.PageVO;
 import com.itlzy.aiinterview.common.Result;
 import com.itlzy.aiinterview.modules.interview.dto.AnswerDTO;
 import com.itlzy.aiinterview.modules.interview.dto.CreateInterviewDTO;
 import com.itlzy.aiinterview.modules.interview.service.InterviewService;
-import com.itlzy.aiinterview.vo.*;
+import com.itlzy.aiinterview.modules.interview.vo.*;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -55,6 +56,13 @@ public class InterviewController {
                                         @PathVariable Long id, @PathVariable Long qid,
                                         @Valid @RequestBody AnswerDTO dto) {
         return Result.okData(interviewService.answer(userId, id, qid, dto));
+    }
+
+    /** 合同15：服务端决定追问或推进主问题；无请求体，不接受客户端策略。 */
+    @PostMapping("/{id}/advance/{qid}")
+    public Result<InterviewAdvanceVO> advance(@RequestAttribute("userId") Long userId,
+                                               @PathVariable Long id, @PathVariable Long qid) {
+        return Result.okData(interviewService.advance(userId, id, qid));
     }
 
     /** 交卷：POST /interview/{id}/finish（合同07 J3，1→2 边+报告异步启动，秒回） */

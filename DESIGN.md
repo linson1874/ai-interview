@@ -1,7 +1,11 @@
 ---
 name: AI 面试系统
-description: 面试档案视觉系统——深墨色场景、纸白工作区与黄铜批注；登录页以简历批注建立识别，内部页沿用同一组语义色。
+description: 登录页和简历列表采用浅蓝工作台主题；其余已完成的内部页面继续使用深墨、纸白与黄铜的面试档案主题。
 colors:
+  login-bg: "#f8fafc"
+  login-brand: "#2563eb"
+  login-ink: "#0f172a"
+  login-muted: "#64748b"
   water: "#f5f5f1"
   land: "#d9c5a0"
   ink: "#151a21"
@@ -310,23 +314,22 @@ components:
 
 # Design System: AI 面试系统
 
-> **当前视觉方向（2026-11-27）**：墨色、纸白与黄铜的「面试档案」。本次登录页与内页色板更新取代下方旧版导览图的颜色和装饰规则；旧版内容仅保留作既有页面结构记录。
+> **当前视觉方向（2026-11-27）**：`/login` 使用浅冷色背景、蓝色面试波形与白色账号面板；`/resumes`、`/interviews/new` 与 `/interviews` 共用白色侧栏和浅蓝工作区，分别承载简历档案、面试配置与面试记录；其他已完成的内部工作区继续使用墨色、纸白与黄铜的「面试档案」主题。
 >
 > **历史说明**：以下详细页面规格源自 2026-11-24 的导览图主题。除业务流程、页面内容和未被本次改版触及的交互事实外，其中的颜色、字体、图形、控件形态和动效约束均已过期；新页面遵循上方方向与 `frontend/src/styles/tokens.css`。
 
 ## Overview
 
-**Creative North Star: "一份正在被认真批注的面试档案"（The Interview Dossier）**
+**Creative North Star: "听你说完，再告诉你哪里能更好"（The Interview Signal）**
 
-登录页以 56/44 分栏呈现：墨色左区用衬线标题与一张纸质简历批注稿承载产品情境，白色右区安放真实登录/注册表单；黄铜仅标记批注、焦点与关键状态。内部页继续沿用现有业务布局，左侧导航切换为深墨底，工作区使用纸白与白色内容表面，表单与数据状态继承同一套墨、灰、黄铜与砖红语义色。窄屏时登录表单先于情境内容显示。旧版地图构图不再是当前视觉约束。
+登录页以左侧面试场景、右侧白色账号面板构成：左侧显示回答分析、动态声波和面试问题，底部用清晰的粗体标题说明练习价值；右侧承载真实登录/注册表单。背景以低对比浅蓝色调托住声波，品牌蓝用于波形、焦点和唯一主操作。`/resumes` 用同一蓝白色系构成工作台，主区展示真实简历资料，档案操作直接进入编辑或面试配置；`/interviews/new` 延续该工作台风格，用岗位方向与轮次预设完成面试配置。其他内部页面保留面试档案主题。
 
-这是一个 Operate 面，一屏只做一件事：登录页认出「这是练习区」→ 填两个字段 → 按下唯一一枚黄色胶囊；名录页看清「我有哪些简历」→ 新建或编辑 → 分页翻查；开始面试页选简历、定题量 → 生成中等待 → 失败重试。层级几乎全部由字号、字重、2px 墨边与留白建立；颜色严格分工——绿与奶油负责「哪边是水、哪边是地」，墨负责写字，黄负责「点这里」，珊瑚 / 蓝 / 淡紫只负责「园区里有这种东西」，红只负责错误与不可逆动作（删除确认）。状态反馈也只有墨边与外框，没有卡片、没有投影阶梯、没有玻璃、没有发光。
+这是一个 Operate 面：登录页让用户看见模拟面试场景并进入账号；简历页管理档案并选择进入面试；开始面试页设置并创建场次。登录和简历页以蓝色突出主要操作，其他内部页继续按墨色、纸白与黄铜规则服务业务操作。
 
-**当前边界（2026-11-25 复核改版后）：**
-- 已设计页面三个：`/login`（`frontend/src/views/auth/LoginRegisterView.vue`）、`/resumes`（`frontend/src/views/resume/ResumeListView.vue`，2026-11-25 改版）与 `/interviews/new`（`frontend/src/views/interview/InterviewCreateView.vue`，2026-11-25 首评）。`/resumes/new`、`/resumes/:id/edit`、`/interviews/:id/answer` 仍是骨架期朴素排版（`ResumeEditView.vue` 等），不计入本设计系统。
-- 登录页是全屏那张图（`100dvh` + 海岸线 + 信息层）；内部区两页（`/resumes`、`/interviews/new`）住在 `AppShell` 外壳（绿洲侧栏 + 顶栏）里，页面底是纸面 `--zoo-paper`，不再自带海岸线 SVG——世界收进纸面排版 + 墨线，分区用 8px 彩色圆点标注（珊瑚 = 简历区、天蓝 = 面试区）。
-- 登录页的信息层只在宽屏（>1099px）出现；≤1099px 整层收起，窄屏只有表单与水域图例。内部区两页没有地图信息层，只有右侧水湾的分区标注与步骤面板。
-- 名录页没有独立的 surface 契约；本节按实现记录。登录页的契约在 `.impeccable/surfaces/frontend-src-views-auth-loginregisterview-vue.md`。
+**当前边界（2026-11-27 复核后）：**
+- 已设计页面四个：`/login`、`/resumes`、`/interviews/new` 与 `/interviews`。简历新建/编辑、面试作答和报告页面继续保留各自现有实现。
+- `/resumes`、`/interviews/new` 与 `/interviews` 在 `AppShell` 中共用 236px 白色侧栏与浅蓝工作区；其他内部页继续使用面试档案外壳。业务页不绘制登录页的场景信息层。
+- 登录、简历、模拟面试和面试记录的页面契约分别记录在 `.impeccable/surfaces/frontend-src-views-auth-loginregisterview-vue.md`、`.impeccable/surface-resume-list.md`、`.impeccable/surface-interview-create.md` 与外部模板 `overview-records.md`。
 - 没有深色模式：`tokens.css` 固定 `color-scheme: light`，全仓没有 `prefers-color-scheme` 分支。
 - 没有 logo、图形字标或任何页面图片：产品名是两档字标锁排，`frontend/public/` 只有 `favicon.ico`（浏览器标签图标，不是页面素材）。
 - 字体请求只有一套自托管显示子集：**Zoo Display**（LXGW WenKai 1.7.0 子集，OFL-1.1，许可证在 `frontend/src/assets/fonts/OFL.txt`）——只含 `A I 面 试 系 统` 六个字形，拆成 4 个 woff2 共 3820 字节，四条 `@font-face` 只写在 `base.css` 第 3–37 行（仓库里没有第二份字体 CSS），`font-weight: 700`、`font-display: swap`、各带 `unicode-range`。正文与控件仍走系统栈 `--ai-font-sans`，不引任何外部/在线字体。

@@ -180,7 +180,10 @@ public class InterviewGenConsumer {
                     gen.setRoundPlan(null);
                 }
             }
-            QuestionsVO questions = aiService.generateQuestions(interview.getUserId(), gen);
+            boolean sequentialFlow = Integer.valueOf(1).equals(interview.getAnswerFlowVersion());
+            QuestionsVO questions = sequentialFlow
+                    ? aiService.generateSequentialQuestions(interview.getUserId(), gen)
+                    : aiService.generateQuestions(interview.getUserId(), gen);
 
             // ③.5 工单G（#58）：删题前级联清理复习锚——题表物理删除后旧 id 永久失踪，顺序不可反
             reviewService.purgeItemsForInterview(interviewId);
@@ -188,14 +191,24 @@ public class InterviewGenConsumer {
             // ④ 先删后插（H5：半程遗骸先清，结果恒为 N 题不翻倍——T4 断言靠它）
             questionMapper.delete(new LambdaQueryWrapper<InterviewQuestion>()
                     .eq(InterviewQuestion::getInterviewId, interviewId));
-            int order = 1;
+            if (sequentialFlow && interview.getResumeId() == null) {
+                InterviewQuestion opening = new InterviewQuestion();
+                opening.setInterviewId(interviewId);
+                opening.setCategory("HR");
+                opening.setDifficulty(1);
+                opening.setQuestionContent("你目前还没有提供简历，请先简单介绍一下你的教育背景、最熟悉的技术栈，以及你为「"
+                        + interview.getTargetRole() + "」岗位做过哪些准备。");
+                opening.setOrderNo(1);
+                questionMapper.insert(opening);
+            }
+            int nextLegacyOrder = 1;
             for (QuestionItemVO item : questions.getQuestions()) {
                 InterviewQuestion q = new InterviewQuestion();
                 q.setInterviewId(interviewId);
                 q.setCategory(item.getCategory());
                 q.setDifficulty(item.getDifficulty());
                 q.setQuestionContent(item.getQuestion());   // VO 短名映射表的长名
-                q.setOrderNo(order++);
+                q.setOrderNo(sequentialFlow ? item.getRoundNo() : nextLegacyOrder++);
                 questionMapper.insert(q);
             }
 
@@ -208,7 +221,8 @@ public class InterviewGenConsumer {
             // ⑥ 全程才 ACK：活真正干完，账本销案（H2）
             redisTemplate.opsForStream().acknowledge(
                     InterviewStream.STREAM_KEY, InterviewStream.GROUP, msg.getId());
-            log.info("出题完成 interviewId={} 题数={} delivery={}", interviewId, order - 1, deliveries);
+            log.info("出题完成 interviewId={} 题数={} delivery={}", interviewId,
+                    sequentialFlow ? interview.getQuestionCount() : nextLegacyOrder - 1, deliveries);
 
         } catch (Exception e) {
             // 失败：不 ACK、不回滚状态——留在 4 等自恢复/claim 再投（delivery+1，三次到阈值见⓪）

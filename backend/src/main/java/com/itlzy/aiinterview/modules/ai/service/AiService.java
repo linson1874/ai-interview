@@ -18,6 +18,9 @@ public interface AiService {
 
     QuestionsVO generateQuestions(Long userId, GenerateDTO dto);
 
+    /** 合同15：为新场次生成主问题；无简历时保留 roundNo=1 给服务端固定开场题。 */
+    QuestionsVO generateSequentialQuestions(Long userId, GenerateDTO dto);
+
     ScoringSchema scoreQuestion(String questionContent,Integer difficulty,String userAnswer);
 
     /** 生成报告的摘要与薄弱点；总分不在此计算 */

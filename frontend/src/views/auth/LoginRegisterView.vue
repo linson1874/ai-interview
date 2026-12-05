@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
@@ -13,9 +13,28 @@ const loginFormRef = ref<FormInstance>()
 const registerFormRef = ref<FormInstance>()
 const loginSubmitting = ref(false)
 const registerSubmitting = ref(false)
+const elapsedSeconds = ref(12)
 
 const loginForm = reactive<LoginParams>({ username: '', password: '' })
 const registerForm = reactive<RegisterParams>({ username: '', password: '', nickname: '' })
+const waveformHeights = [12, 20, 30, 44, 30, 58, 68, 62, 70, 66, 56, 46, 64, 54, 42, 58, 46, 34, 50, 40, 30, 44, 36, 24, 38, 30, 20, 34, 26, 18, 30, 22, 14, 24, 18, 12, 20, 14, 9, 17, 11, 15, 23, 17, 12, 8]
+let elapsedTimer: number | undefined
+
+const formattedTime = computed(() => {
+  const minutes = Math.floor(elapsedSeconds.value / 60)
+  const seconds = elapsedSeconds.value % 60
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')} / 03:00`
+})
+
+onMounted(() => {
+  elapsedTimer = window.setInterval(() => {
+    elapsedSeconds.value = elapsedSeconds.value >= 180 ? 0 : elapsedSeconds.value + 1
+  }, 1000)
+})
+
+onUnmounted(() => {
+  if (elapsedTimer !== undefined) window.clearInterval(elapsedTimer)
+})
 
 const loginRules: FormRules = {
   username: [{ required: true, message: '用户名不能为空', trigger: 'blur' }],
@@ -69,613 +88,629 @@ async function onLogin(): Promise<void> {
 </script>
 
 <template>
-  <main class="dossier-auth">
-    <section class="dossier-stage" aria-labelledby="dossier-title">
-      <header class="dossier-stage__top">
-        <div class="dossier-brand">
-          <span class="dossier-brand__mark" aria-hidden="true"><i /></span>
-          <strong>AI 面试助手</strong>
-        </div>
-        <span class="dossier-stage__edition">个人练习版</span>
-      </header>
-
-      <div class="dossier-stage__body">
-        <h1 id="dossier-title" class="dossier-stage__title">
-          <span>把简历上的每一句，</span>
-          <span>练成说出口的答案。</span>
-        </h1>
-        <p class="dossier-stage__lede">
-          管理简历，选择目标岗位，开始一场模拟面试。每一次练习，都留下可以回看的记录。
-        </p>
-
-        <article class="resume-sheet" aria-label="简历批注示例">
-          <header class="resume-sheet__head">
-            <strong>项目经历</strong>
-            <span>简历节选 · 示例</span>
-          </header>
-          <div class="resume-sheet__skeleton" aria-hidden="true"><i /><i /></div>
-          <p class="resume-sheet__excerpt">
-            主导了一次 <mark>从 0 到 1 的改版</mark>，协调三个小组完成上线。
-          </p>
-          <p class="resume-sheet__note">
-            <span>评估提示</span>
-            继续补充你负责的技术决策与结果指标。
-          </p>
-          <div class="resume-sheet__question">
-            <i aria-hidden="true" />
-            <p><small>模拟提问</small>“这次改版里，最难推动的一项决定是什么？”</p>
-          </div>
-        </article>
-      </div>
-
-      <footer class="dossier-stage__foot">
-        <span>每一次练习，都有迹可循。</span>
-        <span>AI 面试助手 · 个人练习空间</span>
-      </footer>
-    </section>
-
-    <section class="dossier-account" aria-labelledby="account-title">
-      <div class="dossier-account__inner">
-        <header class="dossier-account__heading">
-          <h2 id="account-title">{{ activeTab === 'login' ? '欢迎回来' : '创建账户' }}</h2>
-          <p>
-            {{ activeTab === 'login' ? '登录后继续你的面试练习。' : '创建个人账号，保存简历与面试记录。' }}
-          </p>
+  <main class="light-login">
+    <div class="login-shell">
+      <section class="login-scene" aria-label="模拟面试演示">
+        <header class="brand-row">
+          <span class="brand-mark" aria-hidden="true">
+            <i /><i /><i />
+          </span>
+          <span class="brand-name">AI 面试助手</span>
+          <span class="demo-tag">模拟面试演示</span>
         </header>
 
-        <el-tabs v-model="activeTab" class="dossier-tabs">
-          <el-tab-pane label="登录" name="login">
-            <el-form
-              ref="loginFormRef"
-              :model="loginForm"
-              :rules="loginRules"
-              label-position="top"
-              class="dossier-form"
-              hide-required-asterisk
-              @submit.prevent="onLogin"
-            >
-              <el-form-item label="用户名" prop="username">
-                <el-input
-                  v-model="loginForm.username"
-                  size="large"
-                  autocomplete="username"
-                  placeholder="请输入用户名"
-                />
-              </el-form-item>
-              <el-form-item label="密码" prop="password">
-                <el-input
-                  v-model="loginForm.password"
-                  type="password"
-                  size="large"
-                  show-password
-                  autocomplete="current-password"
-                  placeholder="请输入密码"
-                />
-              </el-form-item>
-              <el-button
-                type="primary"
-                size="large"
-                class="dossier-submit"
-                native-type="submit"
-                :loading="loginSubmitting"
-              >
-                <span>登录并继续</span>
-                <el-icon aria-hidden="true"><ArrowRight /></el-icon>
-              </el-button>
-            </el-form>
-          </el-tab-pane>
+        <div class="interview-demo">
+          <div class="screen-head">
+            <span>回答分析</span>
+            <span class="screen-time">{{ formattedTime }}</span>
+          </div>
+          <div class="waveform" aria-hidden="true">
+            <i
+              v-for="(height, index) in waveformHeights"
+              :key="index"
+              class="waveform__bar"
+              :class="{ 'waveform__bar--hot': height >= 58 }"
+              :style="{
+                height: `${height}%`,
+                animationDelay: `-${(index % 9) * 0.11}s`,
+                animationDuration: `${1.1 + (index % 6) * 0.11}s`,
+              }"
+            />
+          </div>
+          <div class="screen-rule" />
+          <div class="screen-question">
+            <small>面试官提问</small>
+            <p>讲一个你主导过的项目，结果怎么样？</p>
+          </div>
+        </div>
 
-          <el-tab-pane label="创建账户" name="register">
-            <el-form
-              ref="registerFormRef"
-              :model="registerForm"
-              :rules="registerRules"
-              label-position="top"
-              class="dossier-form"
-              hide-required-asterisk
-              @submit.prevent="onRegister"
-            >
-              <el-form-item label="用户名" prop="username">
-                <el-input
-                  v-model="registerForm.username"
-                  size="large"
-                  autocomplete="username"
-                  placeholder="3-32 个字符"
-                />
-              </el-form-item>
-              <el-form-item label="密码" prop="password">
-                <el-input
-                  v-model="registerForm.password"
-                  type="password"
-                  size="large"
-                  show-password
-                  autocomplete="new-password"
-                  placeholder="6-32 个字符"
-                />
-              </el-form-item>
-              <el-form-item label="昵称（可选）" prop="nickname">
-                <el-input
-                  v-model="registerForm.nickname"
-                  size="large"
-                  autocomplete="nickname"
-                  placeholder="登录后用来称呼你"
-                />
-              </el-form-item>
-              <el-button
-                type="primary"
-                size="large"
-                class="dossier-submit"
-                native-type="submit"
-                :loading="registerSubmitting"
-              >
-                <span>创建账户</span>
-                <el-icon aria-hidden="true"><ArrowRight /></el-icon>
-              </el-button>
-            </el-form>
-          </el-tab-pane>
-        </el-tabs>
+        <div class="pitch">
+          <h1>听你说完，<br />再告诉你哪里能更好。</h1>
+          <p>模拟真实提问，逐步分析表达。薄弱的地方，留到下一轮单独练。</p>
+          <div class="pitch-foot">AI 面试助手 <span>/</span> 个人练习空间</div>
+        </div>
+      </section>
 
-        <p class="dossier-account__foot">账号用于保存简历与面试记录</p>
-      </div>
-    </section>
+      <section class="auth-card" aria-labelledby="auth-title">
+        <div class="auth-inner">
+          <header class="auth-heading">
+            <h2 id="auth-title">{{ activeTab === 'login' ? '欢迎回来' : '创建账户' }}</h2>
+            <p>{{ activeTab === 'login' ? '登录后继续你的面试练习。' : '创建个人账号，保存简历与面试记录。' }}</p>
+          </header>
+
+          <el-tabs v-model="activeTab" class="auth-tabs">
+            <el-tab-pane label="登录" name="login">
+              <el-form
+                ref="loginFormRef"
+                :model="loginForm"
+                :rules="loginRules"
+                label-position="top"
+                class="auth-form"
+                hide-required-asterisk
+                @submit.prevent="onLogin"
+              >
+                <el-form-item label="用户名" prop="username">
+                  <el-input
+                    v-model="loginForm.username"
+                    size="large"
+                    autocomplete="username"
+                    placeholder="请输入用户名"
+                  />
+                </el-form-item>
+                <el-form-item label="密码" prop="password">
+                  <el-input
+                    v-model="loginForm.password"
+                    type="password"
+                    size="large"
+                    show-password
+                    autocomplete="current-password"
+                    placeholder="请输入密码"
+                  />
+                </el-form-item>
+                <el-button
+                  type="primary"
+                  size="large"
+                  class="auth-submit"
+                  native-type="submit"
+                  :loading="loginSubmitting"
+                >
+                  <span>登录并继续</span>
+                  <el-icon aria-hidden="true"><ArrowRight /></el-icon>
+                </el-button>
+              </el-form>
+              <p class="auth-switch">
+                还没有账户？<button type="button" @click="activeTab = 'register'">创建账户</button>
+              </p>
+            </el-tab-pane>
+
+            <el-tab-pane label="创建账户" name="register">
+              <el-form
+                ref="registerFormRef"
+                :model="registerForm"
+                :rules="registerRules"
+                label-position="top"
+                class="auth-form"
+                hide-required-asterisk
+                @submit.prevent="onRegister"
+              >
+                <el-form-item label="用户名" prop="username">
+                  <el-input
+                    v-model="registerForm.username"
+                    size="large"
+                    autocomplete="username"
+                    placeholder="3-32 个字符"
+                  />
+                </el-form-item>
+                <el-form-item label="密码" prop="password">
+                  <el-input
+                    v-model="registerForm.password"
+                    type="password"
+                    size="large"
+                    show-password
+                    autocomplete="new-password"
+                    placeholder="6-32 个字符"
+                  />
+                </el-form-item>
+                <el-form-item label="昵称（可选）" prop="nickname">
+                  <el-input
+                    v-model="registerForm.nickname"
+                    size="large"
+                    autocomplete="nickname"
+                    placeholder="登录后用来称呼你"
+                  />
+                </el-form-item>
+                <el-button
+                  type="primary"
+                  size="large"
+                  class="auth-submit"
+                  native-type="submit"
+                  :loading="registerSubmitting"
+                >
+                  <span>创建账户</span>
+                  <el-icon aria-hidden="true"><ArrowRight /></el-icon>
+                </el-button>
+              </el-form>
+              <p class="auth-switch">
+                已有账户？<button type="button" @click="activeTab = 'login'">返回登录</button>
+              </p>
+            </el-tab-pane>
+          </el-tabs>
+
+          <footer class="auth-foot">账号用于保存简历与面试记录</footer>
+        </div>
+      </section>
+    </div>
   </main>
 </template>
 
 <style scoped>
-.dossier-auth {
-  --el-color-primary: var(--dossier-ink);
-  --el-color-primary-dark-2: #10151b;
-  --el-color-primary-light-3: #60666e;
-  --el-color-primary-light-5: #92979d;
-  --el-color-primary-light-7: #c1c4c7;
-  --el-color-primary-light-8: #d9dbdc;
-  --el-color-primary-light-9: #eceeed;
-  --el-color-danger: var(--dossier-brick);
+.light-login {
+  --login-brand: #2563eb;
+  --login-brand-deep: #1d4ed8;
+  --login-brand-light: #93c5fd;
+  --login-brand-soft: #60a5fa;
+  --login-brand-wash: rgba(37, 99, 235, 0.18);
+  --login-bg: #f8fafc;
+  --login-ink: #0f172a;
+  --login-muted: #64748b;
+  --login-dim: #94a3b8;
+  --login-rule: #e2e8f0;
+  --login-error: #ac4638;
+  --el-color-primary: var(--login-brand);
+  --el-color-primary-dark-2: var(--login-brand-deep);
+  --el-color-primary-light-3: var(--login-brand-soft);
+  --el-color-primary-light-5: var(--login-brand-light);
+  --el-color-primary-light-7: #bfdbfe;
+  --el-color-primary-light-8: #dbeafe;
+  --el-color-primary-light-9: #eff6ff;
+  --el-color-danger: var(--login-error);
+  min-height: 100dvh;
+  color: var(--login-ink);
+  background:
+    radial-gradient(56% 72% at 10% 8%, rgba(59, 130, 246, 0.085) 0%, rgba(59, 130, 246, 0) 70%),
+    radial-gradient(42% 46% at 32% 40%, rgba(59, 130, 246, 0.075) 0%, rgba(59, 130, 246, 0) 72%),
+    radial-gradient(50% 50% at 6% 92%, rgba(37, 99, 235, 0.055) 0%, rgba(37, 99, 235, 0) 70%),
+    var(--login-bg);
+  background-attachment: fixed;
+  font-family: Inter, 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.login-shell {
   display: grid;
-  grid-template-columns: minmax(0, 56%) minmax(400px, 44%);
+  width: min(100%, 1320px);
   min-height: 100dvh;
-  color: var(--dossier-ink);
-  background: var(--dossier-paper);
-  font-family: var(--ai-font-sans);
-}
-
-.dossier-stage {
-  position: relative;
-  display: flex;
-  min-width: 0;
-  min-height: 100dvh;
-  flex-direction: column;
-  overflow: hidden;
-  padding: 42px clamp(40px, 6vw, 88px) 38px;
-  background: var(--dossier-ink);
-  color: var(--dossier-paper);
-}
-
-.dossier-stage::after {
-  position: absolute;
-  right: clamp(40px, 6vw, 88px);
-  bottom: 32px;
-  left: clamp(40px, 6vw, 88px);
-  height: 1px;
-  background: rgba(245, 245, 241, 0.17);
-  content: '';
-}
-
-.dossier-stage__top,
-.dossier-stage__foot {
-  position: relative;
-  z-index: 1;
-  display: flex;
+  grid-template-columns: minmax(0, 1fr) 420px;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  gap: clamp(48px, 7vw, 120px);
+  margin: 0 auto;
+  padding: clamp(40px, 7vw, 110px) clamp(28px, 7vw, 110px);
 }
 
-.dossier-brand {
-  display: inline-flex;
+.login-scene {
+  min-width: 0;
+}
+
+.brand-row {
+  display: flex;
   align-items: center;
   gap: 11px;
   font-size: 13px;
+  font-weight: 500;
 }
 
-.dossier-brand__mark {
-  display: grid;
-  width: 24px;
-  height: 24px;
-  flex: none;
-  place-items: center;
-  border: 1px solid var(--dossier-brass);
-}
-
-.dossier-brand__mark i {
-  width: 10px;
-  height: 2px;
-  transform: translateY(3px);
-  background: var(--dossier-brass);
-}
-
-.dossier-stage__edition {
-  color: #8c96a2;
-  font-size: 12px;
-}
-
-.dossier-stage__body {
-  width: min(100%, 620px);
-  margin: auto 0;
-  padding: 54px 0 62px;
-}
-
-.dossier-stage__title {
-  display: grid;
+.brand-mark {
+  display: flex;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
   gap: 2px;
+  border: 1px solid var(--login-brand);
+}
+
+.brand-mark i {
+  display: block;
+  width: 2px;
+  background: var(--login-brand);
+}
+
+.brand-mark i:nth-child(1) { height: 4px; }
+.brand-mark i:nth-child(2) { height: 10px; }
+.brand-mark i:nth-child(3) { height: 6px; }
+
+.brand-name {
+  white-space: nowrap;
+}
+
+.demo-tag {
+  margin-left: auto;
+  color: var(--login-muted);
+  font-size: 11px;
+}
+
+.interview-demo {
+  width: min(100%, 560px);
+  margin-top: 84px;
+}
+
+.screen-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--login-muted);
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 11px;
+}
+
+.screen-time {
+  color: var(--login-brand);
+  font-variant-numeric: tabular-nums;
+}
+
+.waveform {
+  display: flex;
+  height: 148px;
+  align-items: center;
+  gap: 5px;
+  margin: 26px 0 22px;
+  filter: drop-shadow(0 0 8px rgba(59, 130, 246, 0.22));
+}
+
+.waveform__bar {
+  display: block;
+  min-width: 2px;
+  max-width: 9px;
+  flex: 1 1 0;
+  transform: scaleY(0.42);
+  transform-origin: center;
+  border-radius: 999px;
+  background: linear-gradient(180deg, var(--login-brand-soft) 0%, #3b82f6 100%);
+  animation: waveform-breathe 1.3s ease-in-out infinite;
+  will-change: transform;
+}
+
+.waveform__bar--hot {
+  background: linear-gradient(180deg, var(--login-brand-light) 0%, var(--login-brand) 100%);
+}
+
+.screen-rule {
+  height: 1px;
+  background: var(--login-rule);
+}
+
+.screen-question {
+  margin-top: 16px;
+}
+
+.screen-question small {
+  color: var(--login-muted);
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 11px;
+}
+
+.screen-question p {
+  margin: 8px 0 0;
+  color: var(--login-ink);
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.6;
+}
+
+.pitch {
+  margin-top: 96px;
+}
+
+.pitch h1 {
   margin: 0;
-  font-family: var(--dossier-serif);
+  color: var(--login-ink);
   font-size: 52px;
-  font-weight: 600;
+  font-weight: 700;
+  line-height: 1.32;
+}
+
+.pitch p {
+  max-width: 30em;
+  margin: 18px 0 0;
+  color: var(--login-muted);
+  font-size: 13px;
+  line-height: 1.9;
+}
+
+.pitch-foot {
+  margin-top: 34px;
+  color: var(--login-dim);
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 10px;
+}
+
+.pitch-foot span {
+  padding: 0 5px;
+}
+
+.auth-card {
+  width: 100%;
+  padding: 48px 52px;
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  border-radius: 24px;
+  background: #fff;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.05);
+}
+
+.auth-inner {
+  width: 100%;
+}
+
+.auth-heading h2 {
+  margin: 0;
+  color: var(--login-ink);
+  font-size: 27px;
+  font-weight: 700;
   line-height: 1.3;
 }
 
-.dossier-stage__title span {
-  display: block;
-}
-
-.dossier-stage__lede {
-  max-width: 48ch;
-  margin: 18px 0 0;
-  color: #aab2bc;
-  font-size: 14px;
-  line-height: 1.9;
-}
-
-.resume-sheet {
-  width: min(100%, 478px);
-  margin-top: 42px;
-  padding: 25px 30px 23px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 3px;
-  background: var(--dossier-paper);
-  color: var(--dossier-ink);
-  box-shadow: 0 26px 60px rgba(0, 0, 0, 0.34);
-  animation: sheet-arrive 760ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-.resume-sheet__head {
-  display: flex;
-  align-items: baseline;
-  gap: 14px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid rgba(21, 26, 33, 0.14);
-}
-
-.resume-sheet__head strong {
-  font-family: var(--dossier-serif);
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.resume-sheet__head span {
-  color: var(--dossier-slate);
-  font-size: 11px;
-}
-
-.resume-sheet__skeleton {
-  display: grid;
-  gap: 8px;
-  margin-top: 18px;
-}
-
-.resume-sheet__skeleton i {
-  display: block;
-  height: 7px;
-  border-radius: 2px;
-  background: rgba(21, 26, 33, 0.11);
-}
-
-.resume-sheet__skeleton i:first-child { width: 88%; }
-.resume-sheet__skeleton i:last-child { width: 71%; }
-
-.resume-sheet__excerpt {
-  margin: 18px 0 0;
-  color: #40474f;
-  font-family: var(--dossier-serif);
-  font-size: 14px;
-  line-height: 1.9;
-}
-
-.resume-sheet__excerpt mark {
-  color: var(--dossier-ink);
-  background: linear-gradient(transparent 59%, rgba(176, 138, 74, 0.36) 59% 92%, transparent 92%);
-  background-size: 100% 100%;
-  animation: annotation-reveal 900ms 380ms both;
-}
-
-.resume-sheet__note {
-  margin: 10px 0 0 14px;
-  padding-left: 12px;
-  border-left: 2px solid var(--dossier-brass);
-  color: #5e6670;
+.auth-heading p {
+  margin: 9px 0 0;
+  color: var(--login-muted);
   font-size: 12px;
   line-height: 1.7;
 }
 
-.resume-sheet__note span {
-  display: block;
-  margin-bottom: 2px;
-  color: #8a6b36;
-  font-size: 10px;
+.auth-tabs {
+  margin-top: 26px;
 }
 
-.resume-sheet__question {
-  display: flex;
-  align-items: stretch;
-  gap: 12px;
-  margin-top: 18px;
-  padding-top: 15px;
-  border-top: 1px solid rgba(21, 26, 33, 0.14);
+.auth-tabs :deep(.el-tabs__header) {
+  margin: 0 0 8px;
 }
 
-.resume-sheet__question > i {
-  width: 2px;
-  flex: 0 0 auto;
-  background: var(--dossier-brass);
+.auth-tabs :deep(.el-tabs__nav-wrap::after) {
+  display: none;
 }
 
-.resume-sheet__question p {
-  margin: 0;
-  color: #4a525b;
-  font-size: 12px;
-  line-height: 1.8;
-}
-
-.resume-sheet__question small {
-  display: block;
-  margin-bottom: 3px;
-  color: var(--dossier-slate);
-  font-size: 10px;
-}
-
-.dossier-stage__foot {
-  z-index: 1;
-  padding-bottom: 2px;
-  color: #89929b;
-  font-size: 11px;
-}
-
-.dossier-account {
-  display: flex;
-  min-width: 0;
-  min-height: 100dvh;
-  flex-direction: column;
-  padding: 44px clamp(36px, 6vw, 92px) 36px;
-  border-left: 1px solid var(--dossier-rule);
-  background: var(--dossier-sheet);
-}
-
-.dossier-account__inner {
-  width: min(100%, 388px);
-  margin: auto 0;
-  padding: 38px 0;
-}
-
-.dossier-account__heading h2 {
-  margin: 0;
-  font-family: var(--dossier-serif);
-  font-size: 30px;
-  font-weight: 600;
-  line-height: 1.35;
-}
-
-.dossier-account__heading p {
-  margin: 8px 0 0;
-  color: var(--dossier-slate);
-  font-size: 13px;
-  line-height: 1.7;
-}
-
-.dossier-tabs {
-  width: 100%;
-  margin-top: 28px;
-}
-
-.dossier-tabs :deep(.el-tabs__header) {
-  margin: 0 0 24px;
-}
-
-.dossier-tabs :deep(.el-tabs__nav-wrap::after) {
-  height: 1px;
-  background: var(--dossier-rule);
-}
-
-.dossier-tabs :deep(.el-tabs__active-bar) {
+.auth-tabs :deep(.el-tabs__active-bar) {
   height: 2px;
-  background: var(--dossier-brass);
+  border-radius: 2px;
+  background: var(--login-brand);
 }
 
-.dossier-tabs :deep(.el-tabs__item) {
-  height: 40px;
-  padding: 0 14px;
-  color: var(--dossier-slate);
+.auth-tabs :deep(.el-tabs__item) {
+  height: 38px;
+  padding: 0 12px;
+  color: var(--login-dim);
   font-size: 13px;
+  transition: color 160ms ease;
 }
 
-.dossier-tabs :deep(.el-tabs__item.is-active) {
-  color: var(--dossier-ink);
+.auth-tabs :deep(.el-tabs__item.is-active) {
+  color: var(--login-ink);
+  font-size: 16px;
   font-weight: 600;
 }
 
-.dossier-tabs :deep(.el-tabs__item:focus-visible) {
-  outline: 2px solid var(--dossier-brass);
+.auth-tabs :deep(.el-tabs__item:focus-visible) {
+  outline: 2px solid var(--login-brand);
   outline-offset: 2px;
 }
 
-.dossier-form :deep(.el-form-item) {
-  margin-bottom: 18px;
+.auth-form :deep(.el-form-item) {
+  margin-bottom: 20px;
 }
 
-.dossier-form :deep(.el-form-item__label) {
-  padding-bottom: 7px;
-  color: var(--dossier-ink);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1.4;
+.auth-form :deep(.el-form-item__label) {
+  padding-bottom: 6px;
+  color: var(--login-ink);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
-.dossier-form :deep(.el-input__wrapper) {
-  min-height: 48px;
+.auth-form :deep(.el-input__wrapper) {
+  min-height: 46px;
   padding: 0 14px;
-  border: 1px solid #d2d5d2;
-  border-radius: 3px;
-  background: #f6f6f3;
+  border: 1px solid var(--login-rule);
+  border-radius: 8px;
+  background: #fff;
   box-shadow: none;
-  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
 }
 
-.dossier-form :deep(.el-input__wrapper:hover) {
-  border-color: #a7aaa6;
-  background: #ffffff;
-  box-shadow: none;
-}
-
-.dossier-form :deep(.el-input__wrapper.is-focus) {
-  border-color: var(--dossier-brass);
-  outline: 2px solid rgba(176, 138, 74, 0.18);
-  outline-offset: 1px;
-  background: #ffffff;
+.auth-form :deep(.el-input__wrapper:hover) {
+  border-color: #b8c7dc;
   box-shadow: none;
 }
 
-.dossier-form :deep(.el-input__inner) {
-  color: var(--dossier-ink);
+.auth-form :deep(.el-input__wrapper.is-focus) {
+  border-color: var(--login-brand);
+  outline: none;
+  box-shadow: 0 0 0 4px var(--login-brand-wash);
+}
+
+.auth-form :deep(.el-input__inner) {
+  color: var(--login-ink);
   font-size: 14px;
 }
 
-.dossier-form :deep(.el-input__inner::placeholder) {
-  color: var(--dossier-slate);
+.auth-form :deep(.el-input__inner::placeholder) {
+  color: var(--login-dim);
 }
 
-.dossier-form :deep(.el-form-item.is-error .el-input__wrapper) {
-  border-color: var(--dossier-brick);
-  outline: 2px solid rgba(169, 70, 57, 0.12);
-  box-shadow: none;
+.auth-form :deep(.el-form-item.is-error .el-input__wrapper) {
+  border-color: var(--login-error);
+  box-shadow: 0 0 0 3px rgba(172, 70, 56, 0.12);
 }
 
-.dossier-form :deep(.el-form-item__error) {
+.auth-form :deep(.el-form-item__error) {
   padding-top: 5px;
-  color: var(--dossier-brick);
-  font-size: 12px;
+  color: var(--login-error);
+  font-size: 11px;
 }
 
-.dossier-submit {
+.auth-submit {
   display: flex;
   width: 100%;
   min-height: 48px;
   justify-content: center;
-  gap: 9px;
-  margin-top: 4px;
-  border: 1px solid var(--dossier-ink);
-  border-radius: 3px;
-  background: var(--dossier-ink);
-  color: var(--dossier-sheet);
+  gap: 8px;
+  margin-top: 2px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--login-brand);
+  color: #fff;
   font-size: 14px;
   font-weight: 600;
-  transition: transform 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
-  --el-button-bg-color: var(--dossier-ink);
-  --el-button-border-color: var(--dossier-ink);
-  --el-button-text-color: var(--dossier-sheet);
-  --el-button-hover-bg-color: var(--dossier-ink-2);
-  --el-button-hover-border-color: var(--dossier-ink-2);
-  --el-button-hover-text-color: var(--dossier-sheet);
-  --el-button-active-bg-color: #10151b;
-  --el-button-active-border-color: #10151b;
-  --el-button-active-text-color: var(--dossier-sheet);
+  box-shadow: 0 6px 18px rgba(37, 99, 235, 0.3);
+  transition: background-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+  --el-button-bg-color: var(--login-brand);
+  --el-button-border-color: var(--login-brand);
+  --el-button-text-color: #fff;
+  --el-button-hover-bg-color: var(--login-brand-deep);
+  --el-button-hover-border-color: var(--login-brand-deep);
+  --el-button-hover-text-color: #fff;
+  --el-button-active-bg-color: #1e40af;
+  --el-button-active-border-color: #1e40af;
+  --el-button-active-text-color: #fff;
 }
 
-.dossier-submit:hover {
+.auth-submit:hover {
   transform: translateY(-1px);
-  box-shadow: 0 8px 18px rgba(21, 26, 33, 0.16);
+  box-shadow: 0 8px 24px rgba(37, 99, 235, 0.36);
 }
 
-.dossier-submit:active {
+.auth-submit:active {
   transform: translateY(0);
 }
 
-.dossier-submit .el-icon {
-  transition: transform 180ms ease;
-}
-
-.dossier-submit:hover .el-icon {
-  transform: translateX(3px);
-}
-
-.dossier-submit:focus-visible {
-  outline: 2px solid var(--dossier-brass);
+.auth-submit:focus-visible {
+  outline: 2px solid var(--login-brand);
   outline-offset: 3px;
 }
 
-.dossier-account__foot {
-  margin: 23px 0 0;
-  color: var(--dossier-slate);
+.auth-submit .el-icon {
+  transition: transform 160ms ease;
+}
+
+.auth-submit:hover .el-icon {
+  transform: translateX(3px);
+}
+
+.auth-switch {
+  margin: 16px 0 0;
+  color: var(--login-muted);
+  font-size: 12px;
+}
+
+.auth-switch button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--login-brand);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.auth-switch button:hover {
+  color: var(--login-brand-deep);
+}
+
+.auth-switch button:focus-visible {
+  outline: 2px solid var(--login-brand);
+  outline-offset: 3px;
+}
+
+.auth-foot {
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--login-rule);
+  color: var(--login-dim);
   font-size: 11px;
-  line-height: 1.6;
 }
 
-@keyframes sheet-arrive {
-  from { opacity: 0; transform: translateY(18px) rotate(-0.45deg); }
-  to { opacity: 1; transform: translateY(0) rotate(0); }
+@keyframes waveform-breathe {
+  0%, 100% { transform: scaleY(0.42); opacity: 0.76; }
+  50% { transform: scaleY(1); opacity: 1; }
 }
 
-@keyframes annotation-reveal {
-  from { background-size: 0 100%; }
-  to { background-size: 100% 100%; }
-}
-
-@media (max-width: 1120px) and (min-width: 901px) {
-  .dossier-auth { grid-template-columns: minmax(0, 54fr) minmax(400px, 46fr); }
-  .dossier-stage { padding-inline: 42px; }
-  .dossier-stage::after { right: 42px; left: 42px; }
-  .dossier-stage__title { font-size: 44px; }
-  .dossier-account { padding-inline: 42px; }
-}
-
-@media (max-width: 900px) {
-  .dossier-auth { display: flex; flex-direction: column; }
-  .dossier-account {
-    order: -1;
-    min-height: 660px;
-    padding: 36px 28px 30px;
-    border-right: 0;
-    border-bottom: 1px solid var(--dossier-rule);
-    border-left: 0;
+@media (max-width: 920px) {
+  .login-shell {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 44px;
+    padding: 44px 28px 56px;
   }
-  .dossier-account__inner { margin: auto; }
-  .dossier-stage { min-height: 620px; padding: 30px 34px 36px; }
-  .dossier-stage::after { right: 34px; bottom: 24px; left: 34px; }
-  .dossier-stage__body { margin: auto; padding: 42px 0 50px; }
-  .dossier-stage__title { font-size: 42px; }
-  .resume-sheet { margin-top: 30px; }
+
+  .interview-demo {
+    max-width: none;
+    margin-top: 46px;
+  }
+
+  .waveform {
+    height: 82px;
+    margin: 18px 0 16px;
+  }
+
+  .pitch {
+    margin-top: 52px;
+  }
+
+  .pitch h1 {
+    font-size: 42px;
+  }
+
+  .auth-card {
+    width: min(100%, 460px);
+    justify-self: center;
+    padding: 38px 34px;
+  }
 }
 
 @media (max-width: 560px) {
-  .dossier-account { min-height: 620px; padding: 28px 22px; }
-  .dossier-account__inner { padding: 24px 0; }
-  .dossier-account__heading h2 { font-size: 27px; }
-  .dossier-tabs { margin-top: 24px; }
-  .dossier-tabs :deep(.el-tabs__header) { margin-bottom: 20px; }
-  .dossier-form :deep(.el-form-item) { margin-bottom: 15px; }
-  .dossier-stage { min-height: 600px; padding: 24px 22px 32px; }
-  .dossier-stage::after { right: 22px; left: 22px; }
-  .dossier-stage__body { padding: 36px 0 44px; }
-  .dossier-stage__title { font-size: 34px; line-height: 1.36; }
-  .dossier-stage__lede { font-size: 13px; }
-  .resume-sheet { margin-top: 24px; padding: 21px 20px 19px; }
-  .dossier-stage__foot { align-items: flex-start; flex-direction: column; gap: 4px; }
+  .login-shell {
+    gap: 34px;
+    padding: 30px 20px 40px;
+  }
+
+  .interview-demo {
+    margin-top: 38px;
+  }
+
+  .waveform {
+    gap: 4px;
+  }
+
+  .pitch {
+    margin-top: 44px;
+  }
+
+  .pitch h1 {
+    font-size: 34px;
+  }
+
+  .pitch p {
+    font-size: 12px;
+  }
+
+  .auth-card {
+    padding: 32px 25px;
+    border-radius: 18px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .resume-sheet,
-  .resume-sheet__excerpt mark { animation: none; }
-  .dossier-submit,
-  .dossier-submit .el-icon,
-  .dossier-form :deep(.el-input__wrapper) { transition: none; }
+  .waveform__bar,
+  .auth-submit,
+  .auth-submit .el-icon,
+  .auth-tabs :deep(.el-tabs__item),
+  .auth-form :deep(.el-input__wrapper) {
+    animation: none;
+    transition: none;
+  }
+
+  .waveform__bar {
+    transform: scaleY(0.72);
+    opacity: 1;
+  }
 }
 </style>

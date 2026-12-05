@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import axios from 'axios'
-import { answerQuestion, finishInterview, followup, getInterview } from '@/api/interview'
+import { answerQuestion, advance, finishInterview, followup, getInterview } from '@/api/interview'
 import { getResume } from '@/api/resume'
 import type {
   AnswerScoreVO,
@@ -11,6 +11,7 @@ import type {
   InterviewDetailVO,
   InterviewFollowupStateVO,
   InterviewQuestionStateVO,
+  InterviewProgressVO,
   QuestionItemVO,
 } from '@/types/api'
 
@@ -90,6 +91,8 @@ const pageLoading = ref(true)
 const loadError = ref('')
 const roots = ref<TreeNode[]>([])
 const currentId = ref<number | null>(null)
+const progress = ref<InterviewProgressVO | null>(null)
+const advanceRecoverable = ref(false)
 const elapsedSeconds = ref(0)
 const showExitDialog = ref(false)
 const finishing = ref(false)
@@ -110,12 +113,16 @@ const currentRootIndex = computed(() => roots.value.findIndex((root) => contains
 const currentRoot = computed(() => roots.value[currentRootIndex.value] ?? null)
 const conversationNodes = computed(() => currentRoot.value ? flattenTree([currentRoot.value]) : [])
 const usesSpeechInput = computed(() => context.value.inputAid === 'speech-to-text')
+const sequentialFlow = computed(() => progress.value !== null)
 const answeredCount = computed(() => roots.value.filter(isNodeComplete).length)
 const allRootsComplete = computed(() => roots.value.length > 0 && roots.value.every(isNodeComplete))
 const hasNextRoot = computed(() => roots.value.some((root, index) => index > currentRootIndex.value && !isNodeComplete(root)))
 const questionNumber = computed(() => Math.max(0, currentRootIndex.value + 1))
 const roundNumber = computed(() => (current.value?.depth ?? 0) + 1)
 const activePlan = computed(() => {
+  if (sequentialFlow.value && context.value.resumeId === null && currentRootIndex.value === 0) {
+    return { focus: '无简历开场', difficulty: '入门' as const }
+  }
   const plan = context.value.roundPlan
   if (!plan.length) return { focus: '岗位能力', difficulty: '标准' as const }
   return plan[Math.min(Math.max(currentRootIndex.value, 0), plan.length - 1)] ?? plan[0]!
@@ -177,7 +184,9 @@ function syncNeedsRefresh(): void {
 function markUnconfirmed(node: TreeNode): void {
   node.statusUnconfirmed = true
   syncNeedsRefresh()
-  ElMessage.info('无法确认提交结果，请刷新后查看；看到本题答案出现之前不要重交')
+  ElMessage.info(progress.value?.phase === 'FOLLOWUP_DECISION'
+    ? '无法确认面试官处理结果，请刷新状态'
+    : '无法确认提交结果，请刷新后查看；看到本题答案出现之前不要重交')
 }
 
 function clearUnconfirmed(node: TreeNode): void {
@@ -263,6 +272,13 @@ async function verifyAnswerFromDetail(id: number, node: TreeNode, startKey: stri
       sessionStorage.removeItem(startKey)
       node.answering = false
       clearUnconfirmed(node)
+      progress.value = recheck.progress ?? null
+      if (recheck.progress?.phase === 'FOLLOWUP_DECISION' && recheck.progress.activeQuestionId === node.id) {
+        currentId.value = node.id
+        advanceRecoverable.value = true
+      } else if (recheck.progress) {
+        await loadSession()
+      }
       return
     }
     if (question && question.userAnswer === text && question.score === null) {
@@ -271,6 +287,7 @@ async function verifyAnswerFromDetail(id: number, node: TreeNode, startKey: stri
       node.editing = true
       node.draft = text ?? ''
       clearUnconfirmed(node)
+      progress.value = recheck.progress ?? null
       return
     }
     sessionStorage.removeItem(startKey)
@@ -311,7 +328,33 @@ async function verifyFollowupFromDetail(id: number, node: TreeNode, startKey: st
   }
 }
 
+async function verifyAdvanceFromDetail(id: number, node: TreeNode, startKey: string, version: number): Promise<void> {
+  try {
+    const recheck = await getInterview(id)
+    if (version !== loadVersion) return
+    const latest = recheck.progress
+    sessionStorage.removeItem(startKey)
+    node.following = false
+    if (!latest || latest.phase !== 'FOLLOWUP_DECISION' || latest.activeQuestionId !== node.id) {
+      clearUnconfirmed(node)
+      advanceRecoverable.value = false
+      await loadSession()
+      return
+    }
+    progress.value = latest
+    currentId.value = latest.activeQuestionId
+    advanceRecoverable.value = true
+    clearUnconfirmed(node)
+  } catch {
+    if (version !== loadVersion) return
+    node.following = true
+    markUnconfirmed(node)
+  }
+}
+
 function isNodeComplete(node: TreeNode): boolean {
+  if (sequentialFlow.value && progress.value?.phase === 'FOLLOWUP_DECISION'
+    && containsNode(node, progress.value.activeQuestionId)) return false
   return node.score !== null && node.children.every(isNodeComplete)
 }
 
@@ -417,7 +460,7 @@ function restoreContext(detail: InterviewDetailVO): void {
   const planFromSession = parseRoundPlan(JSON.stringify(sessionMeta.roundPlan))
   const rawResumeId = Number(queryString('resumeId'))
   const queryResumeId = Number.isSafeInteger(rawResumeId) && rawResumeId > 0 ? rawResumeId : null
-  const roundPlan = planFromSession.length
+  const roundPlan = sessionMeta
     ? planFromSession
     : cached.roundPlan?.length
       ? cached.roundPlan
@@ -426,7 +469,7 @@ function restoreContext(detail: InterviewDetailVO): void {
         : [{ focus: '岗位能力', difficulty: '标准' as const }]
 
   context.value = {
-    resumeId: sessionMeta?.resumeId ?? cached.resumeId ?? queryResumeId,
+    resumeId: sessionMeta ? sessionMeta.resumeId : cached.resumeId ?? queryResumeId,
     resumeName: cached.resumeName || queryString('resumeName'),
     targetRole: sessionMeta?.targetRole || cached.targetRole || queryString('targetRole') || '模拟面试',
     inputAid: cached.inputAid ?? (queryString('inputAid') === 'speech-to-text' ? 'speech-to-text' : 'text'),
@@ -449,6 +492,8 @@ async function loadSession(): Promise<void> {
   pageLoading.value = true
   loadError.value = ''
   needsRefresh.value = false
+  advanceRecoverable.value = false
+  progress.value = null
   clearPendingTimers()
   roots.value = []
   currentId.value = null
@@ -463,6 +508,7 @@ async function loadSession(): Promise<void> {
     const detail = await getInterview(id)
     if (version !== loadVersion) return
     restoreContext(detail)
+    progress.value = detail.progress ?? null
     if (detail.status === 2) {
       await router.replace({ path: `/interviews/${id}/report`, query: reportQuery(detail) })
       return
@@ -477,8 +523,20 @@ async function loadSession(): Promise<void> {
     }
 
     roots.value = detail.questions.map(makeRootNode)
-    const firstRoot = roots.value.find((root) => !isNodeComplete(root)) ?? roots.value[0]
-    currentId.value = firstRoot ? (firstIncompleteNode(firstRoot)?.id ?? deepestNode(firstRoot).id) : null
+    if (detail.progress) {
+      const p = detail.progress
+      currentId.value = p.phase === 'COMPLETE' ? null : p.activeQuestionId
+      if (p.phase === 'FOLLOWUP_DECISION') {
+        const node = findNodeById(p.activeQuestionId)
+        if (node) {
+          node.editing = false
+          node.draft = ''
+        }
+      }
+    } else {
+      const firstRoot = roots.value.find((root) => !isNodeComplete(root)) ?? roots.value[0]
+      currentId.value = firstRoot ? (firstIncompleteNode(firstRoot)?.id ?? deepestNode(firstRoot).id) : null
+    }
     beginTimer(id)
 
     const pendingAnswers = flattenTree(roots.value).filter((node) => node.userAnswer && node.score === null)
@@ -493,7 +551,19 @@ async function loadSession(): Promise<void> {
       }, remainingTime)
     }
 
-    for (const root of roots.value) {
+    if (detail.progress?.phase === 'FOLLOWUP_DECISION' && detail.progress.activeQuestionId !== null) {
+      const node = findNodeById(detail.progress.activeQuestionId)
+      if (node) {
+        const advanceKey = `ai-interview:advance-start:${id}:${node.id}`
+        node.following = true
+        const remainingTime = remainingRequestWait(advanceKey)
+        scheduleVerify(() => {
+          void verifyAdvanceFromDetail(id, node, advanceKey, version)
+        }, remainingTime)
+      }
+    }
+
+    if (!detail.progress) for (const root of roots.value) {
       for (const node of flattenTree([root])) {
         if (node.score === null || node.children.length > 0) continue
         const followupKey = `ai-interview:followup-start:${id}:${node.id}`
@@ -538,6 +608,7 @@ function rootState(root: TreeNode): '已完成' | '作答中' | '待开始' {
 }
 
 function selectRoot(root: TreeNode): void {
+  if (sequentialFlow.value) return
   const pending = firstIncompleteNode(root)
   currentId.value = pending?.id ?? deepestNode(root).id
   resetVoiceState()
@@ -545,6 +616,7 @@ function selectRoot(root: TreeNode): void {
 }
 
 function selectNode(node: TreeNode): void {
+  if (sequentialFlow.value) return
   currentId.value = node.id
   resetVoiceState()
   void nextTick(scrollChatToTop)
@@ -588,6 +660,10 @@ async function submitAnswer(): Promise<void> {
     node.comment = null
     node.refAnswer = result.refAnswer
     node.answering = false
+    if (sequentialFlow.value) {
+      progress.value = { activeQuestionId: node.id, phase: 'FOLLOWUP_DECISION' }
+      void requestAdvance(node.id)
+    }
     clearUnconfirmed(node)
     voiceState.value = 'idle'
     voiceTranscriptBase.value = ''
@@ -610,6 +686,7 @@ function editAnswer(node: TreeNode): void {
 }
 
 async function requestFollowup(node: TreeNode): Promise<void> {
+  if (sequentialFlow.value) return
   // F1 门控（#67 判分窗口案）：判分响应未返回（score=null）绝不 enable
   if (node.score === null || node.following || node.children.length > 0 || needsRefresh.value) return
   const startKey = `ai-interview:followup-start:${interviewId.value}:${node.id}`
@@ -647,6 +724,17 @@ async function refreshStatus(): Promise<void> {
   if (refreshing.value) return
   const id = interviewId.value
   const version = loadVersion
+  if (progress.value?.phase === 'FOLLOWUP_DECISION' && progress.value.activeQuestionId !== null) {
+    const node = findNodeById(progress.value.activeQuestionId)
+    if (node) {
+      refreshing.value = true
+      clearPendingTimers()
+      const startKey = `ai-interview:advance-start:${id}:${node.id}`
+      await verifyAdvanceFromDetail(id, node, startKey, version)
+      refreshing.value = false
+      return
+    }
+  }
   const pendingAnswers = flattenTree(roots.value).filter((node) => node.answering)
   const pendingFollowups = flattenTree(roots.value).filter((node) => node.following)
   if (pendingAnswers.length === 0 && pendingFollowups.length === 0) {
@@ -667,6 +755,77 @@ async function refreshStatus(): Promise<void> {
   } finally {
     refreshing.value = false
   }
+}
+
+async function requestAdvance(questionId: number, recovery = false): Promise<void> {
+  const id = interviewId.value
+  if (!Number.isSafeInteger(id) || id <= 0 || !sequentialFlow.value) return
+  const node = findNodeById(questionId)
+  if (!node) return
+  const startKey = `ai-interview:advance-start:${id}:${questionId}`
+  if (recovery) {
+    if (!advanceRecoverable.value) return
+    advanceRecoverable.value = false
+  } else if (sessionStorage.getItem(startKey)) {
+    ElMessage.info('请等待面试官处理完成或刷新状态。')
+    return
+  }
+  node.following = true
+  node.editing = false
+  currentId.value = questionId
+  progress.value = { activeQuestionId: questionId, phase: 'FOLLOWUP_DECISION' }
+  sessionStorage.setItem(startKey, Date.now().toString())
+  try {
+    const res = await advance(id, questionId)
+    sessionStorage.removeItem(startKey)
+    node.following = false
+    clearUnconfirmed(node)
+    progress.value = res.progress
+    advanceRecoverable.value = false
+    if (res.action === 'ASK_FOLLOWUP' && res.followup) {
+      const existing = node.children.find((child) => child.id === res.followup!.questionId)
+      if (!existing) {
+        const child: TreeNode = {
+          id: res.followup.questionId,
+          category: node.category,
+          difficulty: node.difficulty,
+          question: res.followup.question,
+          isFollowup: true,
+          strategy: res.followup.strategy,
+          source: res.followup.source,
+          depth: res.followup.depth,
+          userAnswer: null,
+          score: null,
+          comment: null,
+          refAnswer: null,
+          draft: '',
+          answering: false,
+          following: false,
+          editing: false,
+          statusUnconfirmed: false,
+          children: [],
+        }
+        node.children.push(child)
+      }
+    }
+    currentId.value = res.progress.phase === 'COMPLETE' ? null : res.progress.activeQuestionId
+    if (res.action === 'COMPLETE') {
+      ElMessage.info('本场已完成，请交卷查看报告。')
+    }
+  } catch (error) {
+    if (deferAmbiguousStatusCheck(error, startKey, () => {
+      void verifyAdvanceFromDetail(id, node, startKey, loadVersion)
+    })) {
+      node.following = true
+      return
+    }
+    await verifyAdvanceFromDetail(id, node, startKey, loadVersion)
+  }
+}
+
+function recoverAdvance(): void {
+  const node = current.value
+  if (node && advanceRecoverable.value) void requestAdvance(node.id, true)
 }
 
 function nextRoot(): void {
@@ -890,9 +1049,9 @@ onBeforeUnmount(() => {
               </div>
               <h1>{{ questionTitle }}</h1>
             </div>
-            <span class="live-turn-status" :class="{ 'live-turn-status--busy': current?.answering || current?.following, 'live-turn-status--done': current && current.score !== null }">
+            <span class="live-turn-status" :class="{ 'live-turn-status--busy': current?.answering || current?.following, 'live-turn-status--done': current && current.score !== null && progress?.phase !== 'FOLLOWUP_DECISION' }">
               <i aria-hidden="true"></i>
-              {{ needsRefresh ? '状态待确认' : current?.answering ? '面试官正在评估' : current?.following ? '面试官正在整理追问' : current && current.score !== null ? '回答已记录' : '轮到你作答' }}
+              {{ needsRefresh ? '状态待确认' : current?.answering ? '面试官正在评估' : current?.following ? '面试官正在整理追问' : progress?.phase === 'FOLLOWUP_DECISION' ? '面试官处理中' : current && current.score !== null ? '回答已记录' : '轮到你作答' }}
             </span>
           </header>
 
@@ -905,7 +1064,7 @@ onBeforeUnmount(() => {
                 <div class="live-message__body">
                   <span class="live-message__label">{{ node.isFollowup ? `面试官 · 追问第 ${node.depth} 轮` : '面试官' }}</span>
                   <div class="live-bubble live-bubble--question">{{ node.question }}</div>
-                  <button v-if="node.isFollowup && node.score === null && currentId !== node.id" class="live-inline-action" type="button" @click="selectNode(node)">回答这条追问</button>
+                  <button v-if="!sequentialFlow && node.isFollowup && node.score === null && currentId !== node.id" class="live-inline-action" type="button" @click="selectNode(node)">回答这条追问</button>
                 </div>
               </article>
 
@@ -937,13 +1096,27 @@ onBeforeUnmount(() => {
             <div v-if="needsRefresh" class="live-after-answer">
               <div class="live-after-answer__copy">
                 <span class="live-after-answer__dot" aria-hidden="true"></span>
-                <span>无法确认提交结果，看到本题答案出现之前不要重交</span>
+                <span>{{ progress?.phase === 'FOLLOWUP_DECISION' ? '无法确认面试官处理结果，请先刷新状态' : '无法确认提交结果，看到本题答案出现之前不要重交' }}</span>
               </div>
               <button class="live-send" type="button" :disabled="refreshing" @click="refreshStatus">
                 {{ refreshing ? '正在刷新…' : '刷新状态' }}
               </button>
             </div>
-            <template v-else-if="current && current.score === null">
+            <div v-else-if="sequentialFlow && progress?.phase === 'FOLLOWUP_DECISION'" class="live-after-answer">
+              <div class="live-after-answer__copy">
+                <span class="live-after-answer__dot" aria-hidden="true"></span>
+                <span>{{ advanceRecoverable ? '面试官处理尚未完成，可恢复同一决策' : '面试官正在根据评分推进流程' }}</span>
+              </div>
+              <div class="live-after-answer__actions">
+                <button class="live-secondary" type="button" :disabled="refreshing || (current?.following && !needsRefresh)" @click="refreshStatus">
+                  {{ refreshing ? '正在刷新…' : needsRefresh ? '刷新状态' : '核对进度' }}
+                </button>
+                <button v-if="advanceRecoverable" class="live-send" type="button" :disabled="finishing" @click="recoverAdvance">
+                  重试面试官处理
+                </button>
+              </div>
+            </div>
+            <template v-else-if="current && current.score === null && (!sequentialFlow || (progress?.phase === 'ANSWER' && current.id === progress.activeQuestionId))">
               <template v-if="!usesSpeechInput || showTextFallback || voiceState === 'review'">
                 <div class="live-input-wrap" :class="{ 'live-input-wrap--voice': usesSpeechInput }">
                   <textarea
@@ -989,7 +1162,7 @@ onBeforeUnmount(() => {
               </template>
             </template>
 
-            <div v-else-if="current && current.score !== null" class="live-after-answer">
+            <div v-else-if="current && current.score !== null && !sequentialFlow" class="live-after-answer">
               <div class="live-after-answer__copy">
                 <span class="live-after-answer__dot" aria-hidden="true"></span>
                 <span>回答已记录</span>
@@ -1036,6 +1209,7 @@ onBeforeUnmount(() => {
               :class="{ 'is-current': containsNode(root, currentId), 'is-done': isNodeComplete(root) }"
               type="button"
               :aria-current="containsNode(root, currentId) ? 'step' : undefined"
+              :disabled="sequentialFlow"
               @click="selectRoot(root)"
             >
               <span class="live-question-nav__number">{{ String(index + 1).padStart(2, '0') }}</span>

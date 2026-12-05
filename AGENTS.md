@@ -2,9 +2,11 @@
 
 > 本文件由「导师窗口」维护并拥有解释权。任何在本文件夹下打开的 ZCode 会话都会自动读取本文件。
 
-## 双窗口分工（重要）
-- **导师窗口**（工作区: ZCode default）：负责课程规划、每日任务、验收判定、所有架构与设计决策。
-- **技术支持窗口**（即读取本文件的会话）：只负责排查报错、解答 IDEA/Docker/Navicat/Git/代码操作疑问。
+## 协作角色注册表（重要）
+- **总导师**：课程规划、任务卡/合同评审、验收判定、架构与设计决策 owner。**接任必读 `docs/product/mentor-onboarding.md`**（职责/验收仪式/沟通口径）——身份随仓库走，任何会话被学员指定为总导师即按该档履职。
+- **技术支持窗口**：只负责排查报错、解答 IDEA/Docker/Navicat/Git/代码操作疑问。
+- **UI 设计官 / 前端协作窗口**：按 #75 分工制与 `docs/product/frontend-sprint-brief.md` 工作协议执行（表现层隔离、页面卡评审链、#72 抽验对 AI 同等生效）。
+- 各协作窗口的建议一律走 STATUS「待导师确认」区，不私拍基线。
 - 技术支持窗口的边界：
   1. **不要**安排学习进度、不要扩教学范围、不要替学员写整模块代码。
   2. 修复方案若涉及"改动下方设计基线"（端口/容器名/版本/目录结构/依赖替换等）→ **停止执行**，把建议追加到 `STATUS.md` 的「待导师确认」区，让学员带回导师窗口裁决。
@@ -23,7 +25,7 @@
 ## 设计基线 v1（改动需导师确认）
 - **运行时**：JDK 17（IDEA 用 ms-17）、Spring Boot **3.5.3**（决策记录见 STATUS.md：MP 无 Boot4 starter，暂缓 Boot 4）
 - **仓库结构**：根 = git 仓库（`sql/` + `backend/`，以后 `docker-compose.yml`、`README.md` 在根）；backend 是唯一代码模块。**不要在 backend 子目录单独 git init**
-- **包名**：`com.itlzy.aiinterview`；分层 `controller / service(impl) / mapper / entity / dto / vo / config / common / util`
+- **包结构（#94，合同16）**：backend 保持唯一 Maven 代码模块、单一 Spring Boot 应用；根包固定 `com.itlzy.aiinterview`，启动类留根包以覆盖全模块扫描。一级目录按业务组织：`modules/user`、`resume`、`interview`、`review`、`ai`、`knowledgebase`、`system`；模块内按需使用 `controller / service(impl) / mapper / entity / dto / vo` 等职责包。`common` 只放跨业务通用能力，`config` 放应用级配置，`infrastructure` 放 AI Provider、数据源、Redis 等技术接入。新子包按实际代码创建，不建空壳；迁移规则见 `docs/api/16-backend-business-module-migration.md`。
 - **依赖口径**：MyBatis-Plus `mybatis-plus-spring-boot3-starter` 3.5.7；驱动 `com.mysql:mysql-connector-j`；Lombok；data-redis
 - **数据库**：MySQL 8.0 = 容器 `ai-mysql`（3306，root，库 `ai_interview`，卷 `ai_mysql_data`，事务域）；Redis 7 = 容器 `ai-redis`（6379，卷 `ai_redis_data`）；**PG16+pgvector = 容器 `ai-pgvector`（5433，库 `ai_knowledge`，卷 `ai_pgdata`，TZ=Asia/Shanghai，知识域——特批开工 2026-11-16）**；密码全部只进 application-dev.yml（gitignored）
 - **双引擎纪律**：sql/ 下 mysql 脚本平放、pg 脚本进 sql/pg/；题池表 kb_question 的 status='approved' 主闸写在检索 SQL 常量里，DAO 是唯一读出口；update_time 由 PG 触发器独家维护，应用侧禁手写

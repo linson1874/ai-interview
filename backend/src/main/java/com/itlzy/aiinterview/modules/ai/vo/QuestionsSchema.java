@@ -7,5 +7,5 @@ import java.util.List;
 @Data
 public class QuestionsSchema {
 
-    private List<QuestionItemVO> questions;
+    private List<QuestionItemSchema> questions;
 }

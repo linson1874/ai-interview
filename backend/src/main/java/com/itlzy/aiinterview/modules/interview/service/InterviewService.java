@@ -2,7 +2,8 @@ package com.itlzy.aiinterview.modules.interview.service;
 
 import com.itlzy.aiinterview.modules.interview.dto.AnswerDTO;
 import com.itlzy.aiinterview.modules.interview.dto.CreateInterviewDTO;
-import com.itlzy.aiinterview.vo.*;
+import com.itlzy.aiinterview.common.PageVO;
+import com.itlzy.aiinterview.modules.interview.vo.*;
 
 /** 面试场次业务接口。
  *  @author 林子阳 */
@@ -19,6 +20,9 @@ public interface InterviewService {
 
     /** 提交作答并同步评分；评分失败时答案已保留，可重评 */
     AnswerScoreVO answer(Long userId, Long interviewId, Long questionId, AnswerDTO dto);
+
+    /** 合同15：根据服务端 CAT-lite 决策推进当前已评分题。 */
+    InterviewAdvanceVO advance(Long userId, Long interviewId, Long questionId);
 
     /** 交卷并异步启动报告生成 */
     void finish(Long userId, Long id);

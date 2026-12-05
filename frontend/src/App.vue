@@ -2,12 +2,12 @@
 import { useRoute } from 'vue-router'
 import AppShell from '@/components/AppShell.vue'
 
-// 版面路由：登录页独立全屏；受保护页面统一套进内部区外壳（左侧导览目录 + 顶栏）。
+// 版面路由：登录页和正式面试页全屏；工作台页面统一套进内部区外壳。
 const route = useRoute()
 </script>
 
 <template>
-  <AppShell v-if="route.meta.requiresAuth">
+  <AppShell v-if="route.meta.requiresAuth && !route.meta.fullscreen">
     <router-view />
   </AppShell>
   <router-view v-else />
