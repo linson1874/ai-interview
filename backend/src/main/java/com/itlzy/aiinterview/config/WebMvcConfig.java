@@ -1,6 +1,6 @@
 package com.itlzy.aiinterview.config;
 
-import com.itlzy.aiinterview.util.JwtUtil;
+import com.itlzy.aiinterview.modules.user.JwtUtil;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
