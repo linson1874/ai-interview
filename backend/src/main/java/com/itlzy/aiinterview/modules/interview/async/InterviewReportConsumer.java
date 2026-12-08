@@ -10,8 +10,13 @@ import com.itlzy.aiinterview.modules.interview.mapper.InterviewMapper;
 import com.itlzy.aiinterview.modules.interview.mapper.InterviewQuestionMapper;
 import com.itlzy.aiinterview.modules.ai.service.AiService;
 import com.itlzy.aiinterview.modules.interview.ScoreCalculator;
-import com.itlzy.aiinterview.modules.interview.vo.ReportDetailVO;
+import com.itlzy.aiinterview.modules.ai.vo.ReportDimensionVO;
+import com.itlzy.aiinterview.modules.ai.vo.ReportImprovementVO;
+import com.itlzy.aiinterview.modules.ai.vo.ReportStrengthVO;
+import com.itlzy.aiinterview.modules.interview.vo.ReportSessionMetaVO;
+import com.itlzy.aiinterview.modules.knowledgebase.dao.KnowledgeSearchDao;
 import com.itlzy.aiinterview.modules.ai.vo.ReportSchema;
+import com.itlzy.aiinterview.modules.interview.vo.ReportDetailVO;
 import com.itlzy.aiinterview.modules.interview.vo.ReportVO;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
@@ -37,17 +42,20 @@ public class InterviewReportConsumer {
     private final InterviewQuestionMapper questionMapper;
     private final AiService aiService;
     private final ObjectMapper objectMapper;
+    private final KnowledgeSearchDao knowledgeSearchDao;
 
     public InterviewReportConsumer(StringRedisTemplate redisTemplate,
                                    InterviewMapper interviewMapper,
                                    InterviewQuestionMapper questionMapper,
                                    AiService aiService,
-                                   ObjectMapper objectMapper) {
+                                   ObjectMapper objectMapper,
+                                   KnowledgeSearchDao knowledgeSearchDao) {
         this.redisTemplate = redisTemplate;
         this.interviewMapper = interviewMapper;
         this.questionMapper = questionMapper;
         this.aiService = aiService;
         this.objectMapper = objectMapper;
+        this.knowledgeSearchDao = knowledgeSearchDao;
     }
 
     @PostConstruct
@@ -175,8 +183,24 @@ public class InterviewReportConsumer {
             List<InterviewQuestion> mainQuestions = questions.stream()
                     .filter(q -> q.getParentQuestionId() == null).toList();
 
-            // ③ AI 只写两个字段（§4.1）；L2/L3 再炸原样抛出→失败边：不 ACK 留 PEL，delivery+1 待重投
-            ReportSchema schema = aiService.generateReport(questions);
+            // ③ 过滤已作答主问题（合同13：无答案不调用模型）；Java 组装 sessionMeta/总分/明细
+            List<InterviewQuestion> answeredMains = mainQuestions.stream()
+                    .filter(q -> q.getUserAnswer() != null && !q.getUserAnswer().isBlank())
+                    .toList();
+
+            ReportSchema schema;
+            if (answeredMains.isEmpty()) {
+                // 合同13：无已提交主问题答案时，headline=null、dimensions=null、优势和改进项为空数组
+                schema = new ReportSchema();
+                schema.setSummary("本场未提交有效作答，暂无整体评价。");
+                schema.setHeadline(null);
+                schema.setWeakPoints(List.of());
+                schema.setDimensions(null);
+                schema.setStrengths(List.of());
+                schema.setImprovements(List.of());
+            } else {
+                schema = aiService.generateReport(questions);
+            }
 
             // ④ Java 本地拼装（J3 golden rule：模型不算数——算术全在这十行里）
             ReportVO vo = new ReportVO();
@@ -185,6 +209,24 @@ public class InterviewReportConsumer {
             vo.setOverallScore(ScoreCalculator.computeOverallScore(mainQuestions));   // J4 三条款已兑；X6 分母闸=入参物理不含追问行
             vo.setTotalCount(mainQuestions.size());
             vo.setScoredCount((int) mainQuestions.stream().filter(q -> q.getScore() != null).count());  // J4"已评4题"
+            Interview interview = interviewMapper.selectById(interviewId);
+            ReportSessionMetaVO meta = new ReportSessionMetaVO();
+            meta.setResumeId(interview.getResumeId());
+            meta.setTargetJob(interview.getTargetRole());
+            meta.setCreateTime(interview.getCreateTime() != null ? interview.getCreateTime().toString() : null);
+            vo.setSessionMeta(meta);
+
+            vo.setHeadline(schema.getHeadline());
+
+            if (vo.getScoredCount() != null && vo.getScoredCount() >= 3) {
+                vo.setDimensions(schema.getDimensions());
+            } else {
+                vo.setDimensions(null);
+            }
+
+            vo.setStrengths(schema.getStrengths() != null ? schema.getStrengths() : List.of());
+            vo.setImprovements(schema.getImprovements() != null ? schema.getImprovements() : List.of());
+
             List<ReportDetailVO> details = new ArrayList<>();
             for (InterviewQuestion q : mainQuestions) {
                 ReportDetailVO d = new ReportDetailVO();
@@ -195,6 +237,10 @@ public class InterviewReportConsumer {
                 d.setUserAnswer(q.getUserAnswer());
                 d.setScore(q.getScore());
                 d.setScoreComment(q.getScoreComment());
+
+                List<String> tags = resolveTags(q);
+                d.setTags(tags != null ? tags : List.of());
+
                 details.add(d);
             }
             vo.setDetails(details);
@@ -223,5 +269,63 @@ public class InterviewReportConsumer {
             // 失败边：不 ACK、不回翻——留 1 等 sweep 夺回重投（三次到阈值见⓪），与 gen 消费者同款哲学
             log.error("报告生成失败，消息留PEL待重投 interviewId={}", interviewId, e);
         }
+    }
+
+    private List<String> resolveTags(InterviewQuestion q) {
+        // 优先精确读取 kbQuestionId 对应 approved 题库行
+        if (q.getKbQuestionId() != null) {
+            try {
+                KnowledgeSearchDao.KbItem item = knowledgeSearchDao.selectById(q.getKbQuestionId());
+                if (item != null && item.getTags() != null && !item.getTags().isEmpty()) {
+                    List<String> filtered = item.getTags().stream()
+                            .filter(t -> t != null && t.length() >= 1 && t.length() <= 32)
+                            .distinct().limit(6).toList();
+                    if (!filtered.isEmpty()) {
+                        return filtered;
+                    }
+                    log.info("标签精确匹配长度过滤后为空 questionId={} kbQuestionId={}", q.getId(), q.getKbQuestionId());
+                    return List.of();
+                }
+                log.info("标签精确匹配无结果 questionId={} kbQuestionId={}", q.getId(), q.getKbQuestionId());
+                return List.of();
+            } catch (Exception e) {
+                // 精确读取失败不阻断，标签返回 []
+                log.warn("精确标签读取失败 questionId={} kbQuestionId={}", q.getId(), q.getKbQuestionId(), e);
+                return List.of();
+            }
+        }
+
+        // 无 kbQuestionId：embedding 检索同 category 的 approved 题库行
+        try {
+            String vector = aiService.embed(q.getQuestionContent());
+            if (vector != null) {
+                List<KnowledgeSearchDao.KbItem> results = knowledgeSearchDao.search(vector, null);
+                if (results == null || results.isEmpty()) {
+                    log.info("标签 embedding 检索返回空结果 questionId={}", q.getId());
+                    return List.of();
+                }
+                for (KnowledgeSearchDao.KbItem item : results) {
+                    if (item.getCategory() != null && item.getCategory().equals(q.getCategory())
+                            && item.getTags() != null && !item.getTags().isEmpty()) {
+                        List<String> filtered = item.getTags().stream()
+                            .filter(t -> t != null && t.length() >= 1 && t.length() <= 32)
+                            .distinct().limit(6).toList();
+                        if (!filtered.isEmpty()) {
+                            return filtered;
+                        }
+                        log.info("标签 embedding 匹配但长度过滤后为空 questionId={}", q.getId());
+                        return List.of();
+                    }
+                }
+                log.info("标签 embedding 检索无同类别匹配 questionId={}", q.getId());
+                return List.of();
+            }
+            log.info("标签 embedding 返回 null vector questionId={}", q.getId());
+            return List.of();
+        } catch (Exception e) {
+            log.warn("标签 embedding 检索失败 questionId={}", q.getId(), e);
+        }
+        // 检索失败或无匹配 → 返回 []
+        return List.of();
     }
 }

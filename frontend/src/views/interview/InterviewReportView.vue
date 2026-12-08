@@ -20,14 +20,21 @@ type ScoreOrder = 'default' | 'ascending' | 'descending'
 const route = useRoute()
 const router = useRouter()
 const interviewId = computed(() => Number(route.params.id))
+const report = ref<ReportVO | null>(null)
 const resumeId = computed(() => {
+  const reportData = report.value
+  if (reportData && Object.prototype.hasOwnProperty.call(reportData, 'sessionMeta')) {
+    const value = reportData.sessionMeta?.resumeId
+    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
+  }
+
   const raw = route.query.resumeId
   const value = Number(Array.isArray(raw) ? raw[0] : raw)
   return Number.isSafeInteger(value) && value > 0 ? value : null
 })
 
-const report = ref<ReportVO | null>(null)
 const pageLoading = ref(true)
+const loadError = ref(false)
 const phase = ref<ReportPhase>('generating')
 const categoryFilter = ref<CategoryFilter>('全部')
 const onlyLowScore = ref(false)
@@ -37,55 +44,6 @@ const expandedQuestionIds = ref<Set<number>>(new Set())
 const highlightedQuestionId = ref<number | null>(null)
 let loadVersion = 0
 let highlightTimer: ReturnType<typeof setTimeout> | null = null
-
-const sampleDimensions: ReportDimensionVO[] = [
-  { id: 'technicalAccuracy', name: '技术准确度', score: 45, note: '基础机制题失分集中，结论正确但原理层缺失' },
-  { id: 'logicStructure', name: '逻辑结构', score: 60, note: '项目题结构清楚，行为题缺少收尾' },
-  { id: 'fluency', name: '表达流畅度', score: 70, note: '叙述流畅，答案长度偶有波动' },
-]
-
-const sampleStrengths: ReportStrengthVO[] = [
-  {
-    id: 'project-support',
-    title: '项目回答有实际支撑',
-    summary: '能说明负责的接口、事务边界和异常处理，回答不只停留在技术名词。订单查询的分层与并行方案也交代清楚。',
-  },
-  {
-    id: 'diagnosis-structure',
-    title: '排查思路比较完整',
-    summary: '面对故障场景会先看调用链，再拆分应用、数据库和上下游依赖，步骤清楚且可执行。',
-  },
-]
-
-const sampleImprovements: ReportImprovementVO[] = [
-  {
-    id: 'mechanism-depth',
-    priority: 'high',
-    title: '基础机制解释不够深入',
-    evidenceSummary: '本场基础机制类回答大多能说出结论或使用方式，但解释原理和适用边界时，信息容易停在概念表面。',
-    missing: '关键概念之间的因果关系、复杂度或代价，以及方案不适用的条件仍需要补齐。',
-    exampleHeading: '按“结构、过程、代价、边界”展开',
-    exampleAnswer: '先定义核心结构，再说明它如何工作；接着解释性能或资源代价，最后补充适用范围与例外情况。用这条顺序组织机制类回答，能让结论更容易被验证。',
-  },
-  {
-    id: 'experience-evidence',
-    priority: 'high',
-    title: '经历描述缺少结果证据',
-    evidenceSummary: '项目叙述能覆盖负责内容和技术动作，但说明决策影响时，结果证据和验证方式出现得较少。',
-    missing: '面试官还难以判断改动解决了什么问题、为什么采用该方案，以及结果如何被确认。',
-    exampleHeading: '把行动和结果连成因果链',
-    exampleAnswer: '交代原先的问题和约束，说明你采取的动作及选择依据，再用实际观察到的结果收束。没有测量过的指标不要补写成确定数字。',
-  },
-  {
-    id: 'clear-ending',
-    priority: 'medium',
-    title: '表达收尾可以更明确',
-    evidenceSummary: '多轮回答的过程信息较充足，但有时在列完步骤后就结束，没有明确回答重点或阶段性结论。',
-    missing: '听者需要自行归纳你的判断，答案的主次和最终落点不够鲜明。',
-    exampleHeading: '用判断开头，再用结论收束',
-    exampleAnswer: '先给出最关键的判断，再按优先级解释依据；最后重申结论，或说明仍待验证的部分和下一步动作。',
-  },
-]
 
 const poller = usePolling<ReportVO>({
   url: () => `/interview/${interviewId.value}/report`,
@@ -115,6 +73,8 @@ async function initialLoad(): Promise<void> {
   }
 
   pageLoading.value = true
+  phase.value = 'generating'
+  loadError.value = false
   try {
     const result = await getReport(id)
     if (requestVersion !== loadVersion) return
@@ -129,7 +89,9 @@ async function initialLoad(): Promise<void> {
     }
   } catch {
     if (requestVersion === loadVersion) {
-      await router.push(`/interviews/${id}/answer`)
+      poller.stop()
+      phase.value = 'failed'
+      loadError.value = true
     }
   } finally {
     if (requestVersion === loadVersion) pageLoading.value = false
@@ -139,6 +101,7 @@ async function initialLoad(): Promise<void> {
 watch(interviewId, () => {
   poller.stop()
   report.value = null
+  loadError.value = false
   phase.value = 'generating'
   categoryFilter.value = '全部'
   onlyLowScore.value = false
@@ -150,18 +113,20 @@ watch(interviewId, () => {
 
 const details = computed(() => report.value?.details ?? [])
 const weakQuestionIds = computed(() => new Set((report.value?.weakPoints ?? []).flatMap((point) => point.evidence)))
-const hasSampleDimensions = computed(() => report.value?.dimensions == null)
-const hasSampleStrengths = computed(() => report.value?.strengths == null)
-const hasSampleImprovements = computed(() => report.value?.improvements == null)
-const hasDemoContent = computed(() => hasSampleDimensions.value || hasSampleStrengths.value || hasSampleImprovements.value || !report.value?.headline)
-const dimensions = computed(() => report.value?.dimensions ?? sampleDimensions)
-const strengths = computed(() => report.value?.strengths ?? sampleStrengths)
-const improvements = computed(() => report.value?.improvements ?? sampleImprovements)
+const dimensions = computed(() => report.value?.dimensions ?? [])
+const dimensionsUnavailableMessage = computed(() => {
+  if (!report.value || report.value.dimensions != null) return null
+  const scoredCount = report.value.scoredCount
+  return scoredCount != null && scoredCount < 3
+    ? '已评分主问题不足3道，多维评分暂不显示。'
+    : '这份历史报告未保存多维评分数据。'
+})
+const strengths = computed(() => report.value?.strengths ?? [])
+const improvements = computed(() => report.value?.improvements ?? [])
 const overallScore = computed(() => report.value?.overallScore == null ? null : Math.round(report.value.overallScore))
 const ringOffset = computed(() => 339.292 * (1 - Math.max(0, Math.min(100, overallScore.value ?? 0)) / 100))
-const sampleHeadline = '项目经验较扎实，基础机制与经历证据仍需补强'
-const reportHeadline = computed(() => report.value?.headline || sampleHeadline)
-const targetJob = computed(() => report.value?.sessionMeta?.targetJob || asQueryString(route.query.targetJob))
+const reportHeadline = computed(() => report.value?.headline || null)
+const targetJob = computed(() => report.value?.sessionMeta?.targetJob || null)
 const createdAt = computed(() => report.value?.sessionMeta?.createTime || asQueryString(route.query.createTime))
 const sampleInsufficient = computed(() => report.value?.overallScore == null)
 const filteredDetails = computed(() => {
@@ -271,7 +236,6 @@ function formatTime(value: string | null | undefined): string {
           <span>面试评估</span>
         </nav>
         <div class="report-toolbar__actions">
-          <span v-if="hasDemoContent && phase === 'ready'" class="report-demo-mark"><i aria-hidden="true"></i>示例报告 · 演示数据</span>
           <button class="report-button report-button--quiet" type="button" @click="repeatInterview">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5" /></svg>
             再面一次
@@ -303,9 +267,11 @@ function formatTime(value: string | null | undefined): string {
         <span class="report-state__icon" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v5M12 17h.01" /><circle cx="12" cy="12" r="9" /></svg>
         </span>
-        <h1>本场报告未能生成</h1>
-        <p>已保存的逐题评分不会丢失。你可以重新发起报告整理。</p>
-        <button class="report-button report-button--primary" type="button" @click="onRebuild">重新生成报告</button>
+        <h1>{{ loadError ? '暂时无法读取报告' : '本场报告未能生成' }}</h1>
+        <p v-if="loadError">报告接口请求失败。稍后重试读取，不会改变本场状态。</p>
+        <p v-else>已保存的逐题评分不会丢失。你可以重新发起报告整理。</p>
+        <button v-if="loadError" class="report-button report-button--primary" type="button" @click="initialLoad">重试读取</button>
+        <button v-else class="report-button report-button--primary" type="button" @click="onRebuild">重新生成报告</button>
       </section>
 
       <template v-else-if="phase === 'ready' && report">
@@ -322,15 +288,15 @@ function formatTime(value: string | null | undefined): string {
           </div>
         </header>
 
-        <aside v-if="hasDemoContent" class="report-demo-note" role="note">
+        <aside v-if="dimensionsUnavailableMessage" class="report-info-note" role="note">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg>
-          <p><strong>当前接口已提供真实总分、整体评价、薄弱点与逐题点评。</strong> 多维评分、表现优势和改进示范中未由接口返回的部分使用演示数据，接入合同扩展后会自动替换。</p>
+          <p>{{ dimensionsUnavailableMessage }}</p>
         </aside>
 
         <section class="report-assessment" aria-labelledby="assessment-title">
           <div class="report-assessment__top">
             <div class="report-assessment__copy">
-              <p class="report-kicker"><i aria-hidden="true"></i>本场评估 <span v-if="!report.headline" class="report-sample-label">标题样例</span></p>
+              <p class="report-kicker"><i aria-hidden="true"></i>本场评估 <span v-if="!report.headline" class="report-sample-label">暂无标题</span></p>
               <h2 id="assessment-title">{{ reportHeadline }}</h2>
               <p class="report-assessment__summary">{{ report.summary || '本场暂未生成整体评价。' }}</p>
             </div>
@@ -357,7 +323,8 @@ function formatTime(value: string | null | undefined): string {
           <div class="report-dimensions">
             <div class="report-section-head report-section-head--compact">
               <h3>多维度评分</h3>
-              <span>{{ hasSampleDimensions ? '示例维度 · 本场面试表现' : `本场 ${report.scoredCount ?? details.length} 题综合` }}</span>
+              <span v-if="report.dimensions != null">{{ report.scoredCount ?? details.length }} 题综合</span>
+              <span v-else>{{ report.scoredCount != null && report.scoredCount < 3 ? '样本不足' : '历史数据缺失' }}</span>
             </div>
             <div v-if="dimensions.length" class="report-dimension-grid">
               <article v-for="dimension in dimensions" :key="dimension.id" class="report-dimension" :class="`tone-${dimensionTone(dimension.score)}`">
@@ -380,7 +347,6 @@ function formatTime(value: string | null | undefined): string {
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6" /></svg>
               </span>
               <h2 id="strengths-title">表现优势</h2>
-              <span v-if="hasSampleStrengths" class="report-sample-label">示例</span>
             </div>
             <span class="report-section-head__aside">{{ strengths.length }} 项稳定发挥</span>
           </header>
@@ -400,7 +366,6 @@ function formatTime(value: string | null | undefined): string {
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16h.01" /></svg>
               </span>
               <h2 id="improvements-title">改进建议</h2>
-              <span v-if="hasSampleImprovements" class="report-sample-label">示例</span>
             </div>
             <span class="report-section-head__aside">本场改进重点 {{ improvements.length }} 项</span>
           </header>
@@ -624,10 +589,10 @@ function formatTime(value: string | null | undefined): string {
 .report-heading__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 8px 0 0; color: #637691; font-size: 12px; line-height: 1.5; }
 .report-heading__meta i { width: 3px; height: 3px; border-radius: 50%; background: #a5b2c3; }
 
-.report-demo-note { display: flex; align-items: flex-start; gap: 10px; padding: 12px 15px; margin: -7px 0 18px; border: 1px solid #cfe0ff; border-radius: 10px; background: #eff6ff; color: #3d5d88; }
-.report-demo-note svg { width: 17px; height: 17px; flex: 0 0 auto; margin-top: 1px; color: #2563eb; }
-.report-demo-note p { margin: 0; font-size: 12px; line-height: 1.65; }
-.report-demo-note strong { color: #244b86; }
+.report-info-note { display: flex; align-items: flex-start; gap: 10px; padding: 12px 15px; margin: -7px 0 18px; border: 1px solid #cfe0ff; border-radius: 10px; background: #eff6ff; color: #3d5d88; }
+.report-info-note svg { width: 17px; height: 17px; flex: 0 0 auto; margin-top: 1px; color: #2563eb; }
+.report-info-note p { margin: 0; font-size: 12px; line-height: 1.65; }
+.report-info-note strong { color: #244b86; }
 
 .report-assessment,
 .report-panel {

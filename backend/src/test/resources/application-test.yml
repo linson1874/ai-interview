@@ -1,0 +1,10 @@
+jwt:
+  secret: test-secret-for-contract13-runtime-test-20261207
+  expire-minutes: 1440
+
+spring:
+  ai:
+    openai:
+      api-key: test-dummy-key-for-contract13
+      chat:
+        api-key: test-dummy-key-for-contract13

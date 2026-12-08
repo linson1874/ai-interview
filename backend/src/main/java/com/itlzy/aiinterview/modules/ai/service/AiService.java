@@ -23,6 +23,9 @@ public interface AiService {
 
     ScoringSchema scoreQuestion(String questionContent,Integer difficulty,String userAnswer);
 
-    /** 生成报告的摘要与薄弱点；总分不在此计算 */
+    /** 合同13 J3：生成完整报告（headline/dimensions/strengths/improvements）；总分由 ScoreCalculator 负责 */
     ReportSchema generateReport(List<InterviewQuestion> questions);
+
+    /** 合同13: 为标签检索生成 embedding 向量 */
+    String embed(String text);
 }

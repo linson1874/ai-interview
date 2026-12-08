@@ -178,7 +178,7 @@ export interface ReportDetailVO {
   category: string
   difficulty: number
   question: string
-  /** 合同13草案：面试报告里展示的知识点标签，尚未由后端返回。 */
+  /** 合同13：面试报告里展示的知识点标签，由 resolveTags 填充。 */
   tags?: string[] | null
   userAnswer: string | null
   score: number | null
@@ -205,7 +205,7 @@ export interface WeakPointVO {
   evidence: number[]
 }
 
-/** 合同13草案：评估维度；后端未实现前这些字段允许缺省。 */
+/** 合同13：评估维度。 */
 export interface ReportDimensionVO {
   id: 'technicalAccuracy' | 'logicStructure' | 'fluency'
   name: string
@@ -213,14 +213,14 @@ export interface ReportDimensionVO {
   note: string
 }
 
-/** 合同13草案：对整场表现归纳的稳定优势，不附带原题定位。 */
+/** 合同13：对整场表现归纳的稳定优势，不附带原题定位。 */
 export interface ReportStrengthVO {
   id: string
   title: string
   summary: string
 }
 
-/** 合同13草案：从整场回答中归纳改进模式，不定位到某一道原题。 */
+/** 合同13：从整场回答中归纳改进模式，不定位到某一道原题。 */
 export interface ReportImprovementVO {
   id: string
   priority: 'high' | 'medium' | 'low'
@@ -231,9 +231,9 @@ export interface ReportImprovementVO {
   exampleAnswer: string
 }
 
-/** 合同13草案：报告页需要的场次元信息，由报告接口读时补充。 */
+/** 合同13：报告页需要的场次元信息，由报告接口读时补充。 */
 export interface ReportSessionMetaVO {
-  resumeId: number
+  resumeId: number | null
   targetJob: string | null
   createTime: string
 }
@@ -250,7 +250,7 @@ export interface ReportVO {
   summary: string | null
   weakPoints: WeakPointVO[] | null
   details: ReportDetailVO[] | null
-  /** 下列字段属于合同13草案，当前后端可能不返回。 */
+  /** 合同13：报告页需要的场次元信息，由报告接口读时补充。 */
   sessionMeta?: ReportSessionMetaVO | null
   headline?: string | null
   dimensions?: ReportDimensionVO[] | null
