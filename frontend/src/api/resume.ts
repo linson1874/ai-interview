@@ -38,3 +38,34 @@ export async function updateResume(id: number, params: ResumeSaveParams): Promis
 export async function deleteResume(id: number): Promise<void> {
   await http.delete<Result<null>>(`/resume/${id}`)
 }
+
+/** 合同12：上传PDF简历 */
+export async function uploadResume(formData: FormData): Promise<any> {
+  const res = await http.post<Result<any>>('/resume/upload', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' }
+  })
+  return res.data.data
+}
+
+/** 合同12：创建/复用分析任务 */
+export async function createResumeAnalysis(resumeId: number): Promise<{ analysisId: number }> {
+  const res = await http.post<Result<{ analysisId: number }>>(`/resume/${resumeId}/analyses`)
+  return res.data.data
+}
+
+/** 合同12：查询分析任务状态与报告 */
+export async function getResumeAnalysis(analysisId: number): Promise<any> {
+  const res = await http.get<Result<any>>(`/resume/analyses/${analysisId}`)
+  return res.data.data
+}
+
+/** 合同12：获取简历的所有分析任务（用于复用已成功的结果） */
+export async function getResumeAnalyses(resumeId: number): Promise<any[]> {
+  const res = await http.get<Result<any[]>>(`/resume/${resumeId}/analyses`)
+  return res.data.data
+}
+
+/** 合同12：下载原文档（归属校验后走私有存储） */
+export function resumeFileUrl(id: number): string {
+  return `/resume/${id}/file`
+}

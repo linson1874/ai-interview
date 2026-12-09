@@ -15,6 +15,8 @@ public interface AiService {
 
     ChatVO chat(String question);
 
+    /** 文本向量化（合同13报告检索/相似度用） */
+    String embed(String text);
 
     QuestionsVO generateQuestions(Long userId, GenerateDTO dto);
 
@@ -26,6 +28,6 @@ public interface AiService {
     /** 合同13 J3：生成完整报告（headline/dimensions/strengths/improvements）；总分由 ScoreCalculator 负责 */
     ReportSchema generateReport(List<InterviewQuestion> questions);
 
-    /** 合同13: 为标签检索生成 embedding 向量 */
-    String embed(String text);
+    /** 合同12: 生成简历分析报告（4维度） */
+    com.itlzy.aiinterview.modules.ai.vo.ResumeAnalysisReportSchema generateResumeAnalysis(String extractedText);
 }

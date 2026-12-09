@@ -2,7 +2,8 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { deleteResume, pageResumes } from '@/api/resume'
+import { deleteResume, pageResumes, uploadResume } from '@/api/resume'
+import http from '@/api/http'
 import type { ResumeListItemVO } from '@/types/api'
 
 // —— 页面卡 D2-2 列表页（03 合同 §3/§4 D2/D4/D7；拍板四：删除确认 + 删空回退）——
@@ -12,6 +13,8 @@ const total = ref(0)
 const listLoading = ref(false)
 const query = reactive({ page: 1, size: 10 })
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / query.size)))
+const fileInput = ref<HTMLInputElement | null>(null)
+const uploading = ref(false)
 
 async function load(): Promise<void> {
   listLoading.value = true
@@ -30,12 +33,66 @@ function startInterview(row: ResumeListItemVO): void {
   void router.push({ path: '/interviews/new', query: { resumeId: String(row.id) } })
 }
 
+function triggerUpload(): void {
+  fileInput.value?.click()
+}
+
+async function onFileSelected(e: Event): Promise<void> {
+  const target = e.target as HTMLInputElement
+  const file = target.files?.[0]
+  if (!file) return
+  if (!file.name.toLowerCase().endsWith('.pdf')) {
+    ElMessage.error('仅支持PDF格式')
+    target.value = ''
+    return
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    ElMessage.error('文件大小不能超过10MB')
+    target.value = ''
+    return
+  }
+  uploading.value = true
+  try {
+    const fd = new FormData()
+    fd.append('file', file)
+    await uploadResume(fd)
+    ElMessage.success('上传成功')
+    await load()
+  } catch (err: unknown) {
+    const msg = (err as { response?: { data?: { msg?: unknown } } })?.response?.data?.msg
+    ElMessage.error(typeof msg === 'string' && msg ? msg : '上传失败，请重试')
+  } finally {
+    uploading.value = false
+    target.value = ''
+  }
+}
+
 function editResume(row: ResumeListItemVO): void {
   void router.push(`/resumes/${row.id}/edit`)
 }
 
 function openAnalysis(row: ResumeListItemVO): void {
+  if (row.sourceType === 'LEGACY') {
+    ElMessage.info('旧版结构化档案请先上传 PDF 后再分析')
+    void router.push('/resumes/new')
+    return
+  }
   void router.push(`/resumes/${row.id}/analysis`)
+}
+
+async function downloadFile(row: ResumeListItemVO): Promise<void> {
+  try {
+    const res = await http.get(`/resume/${row.id}/file`, { responseType: 'blob' })
+    const blob = new Blob([res.data], { type: 'application/pdf' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = row.originalFilename || 'resume.pdf'
+    a.click()
+    URL.revokeObjectURL(url)
+  } catch (err: unknown) {
+    // 拦截器已弹过错误，这里静默
+  }
 }
 
 function formatCreatedAt(value: string): string {
@@ -45,12 +102,13 @@ function formatCreatedAt(value: string): string {
 
 async function onDelete(row: ResumeListItemVO): Promise<void> {
   const action = await ElMessageBox.confirm(
-    `确定删除简历「${row.realName}」吗？删除后不可恢复。`,
+    `确定删除简历「${row.originalFilename || row.realName || '未命名'}」吗？删除后不可恢复。`,
     '删除确认',
     {
       confirmButtonText: '删除',
       cancelButtonText: '取消',
       type: 'warning',
+      customClass: 'resume-delete-confirm',
     },
   ).catch(() => null)
   if (action !== 'confirm') return
@@ -79,12 +137,21 @@ onMounted(load)
           <h1 id="resume-title">我的简历</h1>
           <p>维护面试档案，针对不同目标岗位准备不同版本。</p>
         </div>
-        <button class="resume-button resume-button--primary" type="button" @click="router.push('/resumes/new')">
+        <button class="resume-button resume-button--primary" type="button" @click="triggerUpload" :disabled="uploading">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-            <path d="M12 5v14M5 12h14" />
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="17 8 12 3 7 8" />
+            <line x1="12" y1="3" x2="12" y2="15" />
           </svg>
-          新建简历
+          上传简历
         </button>
+        <input
+          ref="fileInput"
+          type="file"
+          accept="application/pdf"
+          class="hidden"
+          @change="onFileSelected"
+        />
       </div>
     </header>
 
@@ -123,9 +190,9 @@ onMounted(load)
             </svg>
           </span>
           <h2>还没有简历档案</h2>
-          <p>先填写一份简历资料，之后可以在面试配置中选择它。</p>
-          <button class="resume-button resume-button--primary" type="button" @click="router.push('/resumes/new')">
-            新建简历
+          <p>上传已有简历文件，系统将自动提取内容并生成分析报告。</p>
+          <button class="resume-button resume-button--primary" type="button" @click="triggerUpload" :disabled="uploading">
+            上传简历
           </button>
         </div>
 
@@ -139,16 +206,21 @@ onMounted(load)
             </span>
 
             <div class="resume-item__body">
-              <h3 class="resume-item__name">{{ row.realName }}</h3>
+              <h3 class="resume-item__name">
+                {{ row.sourceType === 'DOCUMENT' ? (row.originalFilename || '文档简历') : (row.realName || '未命名档案') }}
+                <span v-if="row.sourceType === 'LEGACY'" class="resume-item__legacy">旧版结构化档案</span>
+              </h3>
               <div class="resume-item__meta">
-                <span class="resume-item__target">{{ row.targetJob }}</span>
+                <span v-if="row.sourceType === 'DOCUMENT'" class="resume-item__target">
+                  {{ row.documentFormat || 'PDF' }}<template v-if="row.pageCount"> · {{ row.pageCount }} 页</template>
+                </span>
+                <span class="resume-item__target">{{ row.targetJob || (row.sourceType === 'DOCUMENT' ? '未识别求职意向' : '未填写岗位') }}</span>
                 <span class="resume-item__separator" aria-hidden="true"></span>
                 <span>创建于 {{ formatCreatedAt(row.createTime) }}</span>
               </div>
-              <div v-if="row.skills.length" class="resume-item__skills" aria-label="技能">
+              <div v-if="row.sourceType !== 'DOCUMENT' && row.skills.length" class="resume-item__skills" aria-label="技能">
                 <span v-for="skill in row.skills" :key="skill" class="resume-skill">{{ skill }}</span>
               </div>
-              <p v-else class="resume-item__no-skills">暂未填写技能</p>
             </div>
 
             <div class="resume-item__actions" aria-label="简历操作">
@@ -161,7 +233,8 @@ onMounted(load)
                 </svg>
                 简历分析
               </button>
-              <button class="resume-text-button" type="button" @click="editResume(row)">编辑</button>
+              <button v-if="row.sourceType === 'DOCUMENT'" class="resume-text-button" type="button" @click="downloadFile(row)">查看/下载原文件</button>
+              <button v-else class="resume-text-button" type="button" @click="editResume(row)">编辑</button>
               <button class="resume-text-button resume-text-button--delete" type="button" @click="onDelete(row)">删除</button>
             </div>
           </article>
@@ -358,13 +431,27 @@ onMounted(load)
 }
 
 .resume-item__name {
+  display: flex;
   overflow: hidden;
   margin: 0;
+  align-items: center;
+  gap: 8px;
   font-size: 14px;
   font-weight: 600;
   line-height: 1.5;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.resume-item__legacy {
+  display: inline-flex;
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .resume-item__meta {
@@ -657,5 +744,9 @@ onMounted(load)
   .resume-skeleton {
     animation: none;
   }
+}
+
+.hidden {
+  display: none;
 }
 </style>

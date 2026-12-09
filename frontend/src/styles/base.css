@@ -101,12 +101,15 @@ input:-webkit-autofill:focus {
   min-height: 100vh;
 }
 
-/* Keep floating Element Plus surfaces within the dossier palette. */
+/* Shared Element Plus prompts follow the current light blue interface. */
 .el-message-box {
-  --el-messagebox-border-radius: 0;
-  border: 1px solid var(--zoo-ink);
-  background: var(--zoo-water);
-  box-shadow: none;
+  --el-messagebox-border-radius: 14px;
+  --el-messagebox-box-shadow: 0 18px 48px rgb(15 23 42 / 16%);
+  --el-messagebox-title-color: #0f172a;
+  --el-messagebox-content-color: #475569;
+  border: 1px solid #dbeafe;
+  background: #fff;
+  box-shadow: var(--el-messagebox-box-shadow);
 }
 
 .el-message-box__header,
@@ -116,60 +119,127 @@ input:-webkit-autofill:focus {
 }
 
 .el-message-box__title,
-.el-message-box__message,
-.el-message-box__headerbtn {
-  color: var(--zoo-ink);
+.el-message-box__message {
+  color: #0f172a;
 }
 
-.el-message-box__status,
+.el-message-box__headerbtn,
+.el-message-box__headerbtn .el-message-box__close {
+  color: #64748b;
+  transition: color 160ms ease;
+}
+
+.el-message-box__headerbtn:hover .el-message-box__close {
+  color: #2563eb;
+}
+
+.el-message-box__status.el-message-box-icon--success {
+  color: #16a34a !important;
+}
+
+.el-message-box__status.el-message-box-icon--info {
+  color: #2563eb !important;
+}
+
 .el-message-box__status.el-message-box-icon--warning {
-  color: var(--zoo-ink) !important;
+  color: #d97706 !important;
+}
+
+.el-message-box__status.el-message-box-icon--error {
+  color: #dc2626 !important;
 }
 
 .el-message-box .el-button {
-  border-radius: var(--zoo-cap);
-  border: 1px solid var(--zoo-ink);
-  background: transparent;
-  color: var(--zoo-ink);
+  min-height: 38px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  color: #334155;
+  font-weight: 600;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+
+.el-message-box .el-button:not(.el-button--primary):hover {
+  border-color: #93c5fd;
+  background: #eff6ff;
+  color: #1d4ed8;
 }
 
 .el-message-box .el-button--primary {
-  --el-button-bg-color: var(--zoo-alert);
-  --el-button-border-color: var(--zoo-ink);
+  --el-button-bg-color: #2563eb;
+  --el-button-border-color: #2563eb;
   --el-button-text-color: #ffffff;
-  --el-button-hover-bg-color: #a93226;
-  --el-button-hover-border-color: var(--zoo-ink);
+  --el-button-hover-bg-color: #1d4ed8;
+  --el-button-hover-border-color: #1d4ed8;
   --el-button-hover-text-color: #ffffff;
-  --el-button-active-bg-color: #93291f;
-  --el-button-active-border-color: var(--zoo-ink);
-  background: var(--zoo-alert);
+  --el-button-active-bg-color: #1e40af;
+  --el-button-active-border-color: #1e40af;
+  background: #2563eb;
+  border-color: #2563eb;
   color: #ffffff;
 }
 
-/* Toasts use paper surfaces with ink and brick semantic colors. */
+.el-message-box.resume-delete-confirm .el-button--primary {
+  --el-button-bg-color: #dc2626;
+  --el-button-border-color: #dc2626;
+  --el-button-hover-bg-color: #b91c1c;
+  --el-button-hover-border-color: #b91c1c;
+  --el-button-active-bg-color: #991b1b;
+  --el-button-active-border-color: #991b1b;
+  background: #dc2626;
+  border-color: #dc2626;
+}
+
+/* Toasts use compact tinted surfaces with semantic colors. */
 .el-message {
-  border-radius: var(--zoo-cap);
+  border-radius: 12px;
   border-width: 1px;
+  box-shadow: 0 8px 24px rgb(15 23 42 / 12%);
+}
+
+.el-message__content {
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .el-message--success {
-  --el-message-bg-color: var(--zoo-water);
-  --el-message-border-color: var(--zoo-ink);
-  --el-message-text-color: var(--zoo-ink);
+  --el-message-bg-color: #eff6ff;
+  --el-message-border-color: #bfdbfe;
+  --el-message-text-color: #1d4ed8;
 }
 
 .el-message--success .el-message__icon {
-  color: var(--zoo-ink);
+  color: #2563eb;
 }
 
 .el-message--error {
-  --el-message-bg-color: var(--zoo-water);
-  --el-message-border-color: var(--zoo-ink);
-  --el-message-text-color: var(--zoo-alert);
+  --el-message-bg-color: #fef2f2;
+  --el-message-border-color: #fecaca;
+  --el-message-text-color: #b91c1c;
 }
 
 .el-message--error .el-message__icon {
-  color: var(--zoo-alert);
+  color: #dc2626;
+}
+
+.el-message--info {
+  --el-message-bg-color: #eff6ff;
+  --el-message-border-color: #bfdbfe;
+  --el-message-text-color: #1e40af;
+}
+
+.el-message--info .el-message__icon {
+  color: #2563eb;
+}
+
+.el-message--warning {
+  --el-message-bg-color: #fffbeb;
+  --el-message-border-color: #fde68a;
+  --el-message-text-color: #92400e;
+}
+
+.el-message--warning .el-message__icon {
+  color: #d97706;
 }
 
 /* Element Plus controls and floating menus use the compact dossier corners. */

@@ -1,14 +1,14 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getResume } from '@/api/resume'
+import { createResumeAnalysis, getResume, getResumeAnalysis, getResumeAnalyses } from '@/api/resume'
 import type { ResumeDetailVO } from '@/types/api'
 
 type Priority = 'high' | 'medium' | 'low'
 type AnalysisDimension = {
   id: string
   name: string
-  score: number
+  score: number | null
   maxScore: number
   note: string
 }
@@ -16,9 +16,20 @@ type AnalysisIssue = {
   id: string
   priority: Priority
   title: string
-  sourceText: string
+  sourceText: string | null
+  sourceLocation: { page?: number | null; section?: string | null; paragraph?: number | null } | null
   reason: string
   suggestion: string
+}
+type AnalysisReportView = {
+  score: number
+  assessment: string
+  headline: string
+  summary: string
+  highlights: string[]
+  dimensions: AnalysisDimension[]
+  issues: AnalysisIssue[]
+  generatedAt?: string
 }
 
 const route = useRoute()
@@ -27,101 +38,57 @@ const resume = ref<ResumeDetailVO | null>(null)
 const resumeLoading = ref(true)
 const resumeLoadError = ref(false)
 
+const analysisId = ref<number | null>(null)
+const analysisStatus = ref<string>('IDLE')
+const analysisProgress = ref(0)
+const analysisProgressPercent = computed(() => Math.min(100, Math.max(0, Number(analysisProgress.value) || 0)))
+const analysisProgressMessage = computed(() => {
+  const p = analysisProgressPercent.value
+  if (analysisStatus.value === 'QUEUED') return '分析任务已排队，准备开始'
+  if (analysisStatus.value === 'ANALYZING') {
+    if (p < 30) return '正在解析简历文本结构'
+    if (p < 60) return 'AI 正在提取关键经历与技能证据'
+    if (p < 85) return '正在逐项比对岗位匹配度与证据完整度'
+    return '正在整理四维评分与改进建议'
+  }
+  return '正在准备分析任务'
+})
+const analysisError = ref<string | null>(null)
+const report = ref<AnalysisReportView | null>(null)
+const analysisLoading = ref(false)
+
 const resumeId = computed(() => Number(route.params.id))
 let resumeRequestVersion = 0
+let analysisRequestVersion = 0
+let pollTimer: ReturnType<typeof setTimeout> | null = null
 
-// Clearly labelled preview data keeps the report layout reviewable until Contract 12 is implemented.
-const sampleReport = {
-  score: 76,
-  assessment: '总体表现良好',
-  headline: '候选人具备扎实的 Java 后端开发能力',
-  summary: '项目经历覆盖高并发与性能优化场景，技术栈与目标岗位匹配度较高，表达结构清晰。主要短板集中在项目结果的量化证据不足，以及关键决策中个人贡献的边界偏模糊，这会影响面试官对成果可信度的判断。',
-  highlights: ['多项目经验', '熟悉主流技术栈', '性能优化实践', '工程化意识', '表达结构清晰'],
-  dimensions: [
-    { id: 'projectExperience', name: '项目经验', score: 32, maxScore: 40, note: '项目数量充足，量化结果仍可补强。' },
-    { id: 'technicalDepth', name: '技术深度', score: 18, maxScore: 20, note: '主流技术掌握扎实，关键决策可以讲得更细。' },
-    { id: 'communication', name: '沟通表达', score: 13, maxScore: 15, note: '表达结构清晰，结论可以更早出现。' },
-    { id: 'industryKnowledge', name: '行业知识', score: 7, maxScore: 10, note: '业务理解与场景关联还有提升空间。' },
-  ] satisfies AnalysisDimension[],
-  issues: [
-    {
-      id: 'star-evidence', priority: 'high', title: '项目描述缺少统一的 STAR 结构，部分成果未明确量化',
-      sourceText: '负责订单系统开发，优化后性能提升明显，得到了团队认可。',
-      reason: '没有说明具体负责范围、优化动作和验证指标，面试官难以判断成果的个人贡献与可信度。',
-      suggestion: '补充任务、动作和结果，例如「负责订单查询接口改造，通过本地缓存与批量查询将 P99 从 800ms 降至 200ms」。',
-    },
-    {
-      id: 'async-context', priority: 'high', title: '异步编程优化有提及，但缺少 QPS 与数据库查询的上下文支撑',
-      sourceText: '使用 CompletableFuture 做了异步优化，提升接口响应速度。',
-      reason: '当前描述没有给出优化前后的负载、查询耗时或验证条件，优化收益无法复核。',
-      suggestion: '补充压测条件和前后指标，例如 QPS、接口 P99、数据库调用耗时，以及具体采用的异步编排方式。',
-    },
-    {
-      id: 'ownership', priority: 'high', title: '模块边界与同步推进段落，未体现你的具体动作',
-      sourceText: '项目团队分模块同步推进，使用 CompletableFuture 并行处理。',
-      reason: '团队做法和个人职责混在一起，无法看出你负责的模块、决策依据和实际执行内容。',
-      suggestion: '明确职责边界，例如「我负责订单查询模块，选择并行调用库存与优惠服务，将串行 3 次 RPC 改为并行调用」。',
-    },
-    {
-      id: 'delivery-risk', priority: 'high', title: '延期表述容易被当成风险信号，缺少收尾结果',
-      sourceText: '因工期延期 40%，项目最终上线。',
-      reason: '只留下延期信息，没有交代原因、应对动作和最终交付结果。',
-      suggestion: '用「风险—措施—结果」补完整，例如说明联调阻塞后如何拆分并行工作，以及最终交付和质量指标。',
-    },
-    {
-      id: 'stack-naming', priority: 'medium', title: '技术栈存在不规范命名',
-      sourceText: '熟悉 Spring、Redis、MySQL 等技术，了解外部化配置。',
-      reason: '技术名称过于宽泛，能力层级和实际使用场景不够清楚。',
-      suggestion: '按语言、框架、数据与中间件、工程化分组，并使用规范名称描述实际掌握的能力。',
-    },
-    {
-      id: 'duplicate-duty', priority: 'medium', title: '模块边界模糊，个人职责信息重复出现',
-      sourceText: '负责用户模块与订单模块，后续负责用户中心的迭代。',
-      reason: '相近职责重复表达，会稀释每段经历的重点。',
-      suggestion: '合并同类经历，按「负责范围—关键动作—结果」组织，突出最能证明目标岗位能力的一段。',
-    },
-    {
-      id: 'third-party-value', priority: 'medium', title: '第三方项目缺少实现约束与复用价值的描述',
-      sourceText: '使用第三方框架完成页面开发。',
-      reason: '没有说明解决了什么约束、沉淀了什么组件或节省了多少重复工作。',
-      suggestion: '补充复用范围和效果，例如沉淀的模板数量、接入时间变化或维护成本变化。',
-    },
-    {
-      id: 'engineering-proof', priority: 'medium', title: '「工程化」表述偏泛，缺少可验证的动作',
-      sourceText: '参与 CI/CD 建设，提升团队协作效率。',
-      reason: '没有说明具体接入的流程环节，以及改造前后的效率或质量变化。',
-      suggestion: '写清你负责的流水线步骤，并用构建耗时、回归时间或缺陷率说明效果。',
-    },
-    {
-      id: 'jwt-keyword', priority: 'low', title: 'JWT 相关关键词需要与实际掌握程度匹配',
-      sourceText: '了解 JWT，熟悉认证授权流程。',
-      reason: '「了解」和「熟悉」的能力层级不同，放在同一条里容易产生误读。',
-      suggestion: '项目实际使用过时说明令牌签发、校验和失效方案；只接触过概念时，保留在「了解」层级。',
-    },
-  ] satisfies AnalysisIssue[],
-}
+const reportView = computed<AnalysisReportView | null>(() => report.value)
 
-const priorityGroups = computed(() => ([
-  { key: 'high' as const, label: '高优先级', items: sampleReport.issues.filter((issue) => issue.priority === 'high') },
-  { key: 'medium' as const, label: '中优先级', items: sampleReport.issues.filter((issue) => issue.priority === 'medium') },
-  { key: 'low' as const, label: '低优先级', items: sampleReport.issues.filter((issue) => issue.priority === 'low') },
-]))
+const priorityGroups = computed(() => {
+  const issues = reportView.value?.issues ?? []
+  return [
+    { key: 'high' as const, label: '高优先级', items: issues.filter((issue) => issue.priority === 'high') },
+    { key: 'medium' as const, label: '中优先级', items: issues.filter((issue) => issue.priority === 'medium') },
+    { key: 'low' as const, label: '低优先级', items: issues.filter((issue) => issue.priority === 'low') },
+  ]
+})
 
-const overallTone = computed(() => scoreTone(sampleReport.score))
+const overallTone = computed(() => scoreTone(reportView.value?.score ?? 0))
 const radar = computed(() => {
+  const dimensions = reportView.value?.dimensions ?? []
   const cx = 300
   const cy = 218
   const radius = 126
-  const count = sampleReport.dimensions.length
+  const count = Math.max(dimensions.length, 1)
   const point = (index: number, amount: number) => {
     const angle = -Math.PI / 2 + (index * 2 * Math.PI) / count
     return { x: cx + radius * amount * Math.cos(angle), y: cy + radius * amount * Math.sin(angle) }
   }
-  const points = (scale: number) => sampleReport.dimensions.map((_, index) => point(index, scale))
+  const points = (scale: number) => dimensions.map((_, index) => point(index, scale))
   const polygon = (coordinates: { x: number; y: number }[]) => coordinates.map(({ x, y }) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ')
-  const axes = sampleReport.dimensions.map((_, index) => ({ ...point(index, 1), x1: cx, y1: cy }))
-  const values = sampleReport.dimensions.map((dimension, index) => point(index, dimension.score / dimension.maxScore))
-  const labels = sampleReport.dimensions.map((dimension, index) => {
+  const axes = dimensions.map((_, index) => ({ ...point(index, 1), x1: cx, y1: cy }))
+  const values = dimensions.map((dimension, index) => point(index, (dimension.score == null ? 0 : dimension.score) / Math.max(dimension.maxScore, 1)))
+  const labels = dimensions.map((dimension, index) => {
     const label = point(index, 1.36)
     return {
       ...dimension,
@@ -130,7 +97,7 @@ const radar = computed(() => {
       anchor: index === 1 ? 'start' : index === 3 ? 'end' : 'middle',
       labelY: index === 2 ? label.y - 3 : label.y - 6,
       valueY: index === 2 ? label.y + 17 : label.y + 16,
-      tone: scoreTone(Math.round((dimension.score / dimension.maxScore) * 100)),
+      tone: scoreTone(Math.round(((dimension.score == null ? 0 : dimension.score) / Math.max(dimension.maxScore, 1)) * 100)),
     }
   })
   return {
@@ -143,9 +110,12 @@ const radar = computed(() => {
 })
 
 const radarView = computed(() => radar.value)
+const showReport = computed(() => analysisStatus.value === 'SUCCEEDED' && !!reportView.value)
+const showPending = computed(() => ['QUEUED', 'ANALYZING'].includes(analysisStatus.value) || analysisLoading.value)
+const showFailed = computed(() => analysisStatus.value === 'FAILED')
 
 function scoreTone(score: number): 'low' | 'mid' | 'high' {
-  if (score < 70) return 'low'
+  if (score < 60) return 'low'
   if (score <= 80) return 'mid'
   return 'high'
 }
@@ -153,6 +123,121 @@ function scoreTone(score: number): 'low' | 'mid' | 'high' {
 function formatCreatedAt(value: string): string {
   const normalized = value.replace('T', ' ')
   return normalized.length > 16 ? normalized.slice(0, 16) : normalized
+}
+
+function formatSourceLocation(issue: AnalysisIssue): string {
+  const loc = issue.sourceLocation
+  if (!loc) return ''
+  const parts: string[] = []
+  if (loc.page != null) parts.push(`第 ${loc.page} 页`)
+  if (loc.section) parts.push(loc.section)
+  if (loc.paragraph != null) parts.push(`第 ${loc.paragraph} 段`)
+  return parts.join(' · ')
+}
+
+function clearPollTimer(): void {
+  if (pollTimer) {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
+}
+
+function mapReport(raw: any): AnalysisReportView {
+  return {
+    score: Number(raw?.totalScore ?? 0),
+    assessment: String(raw?.assessment ?? ''),
+    headline: String(raw?.headline ?? ''),
+    summary: String(raw?.summary ?? ''),
+    highlights: Array.isArray(raw?.highlights) ? raw.highlights.map((x: any) => String(x)) : [],
+    dimensions: Array.isArray(raw?.dimensions)
+      ? raw.dimensions.map((d: any) => ({
+          id: String(d.id),
+          name: String(d.name),
+          score: d.score == null ? null : Number(d.score),
+          maxScore: Number(d.maxScore ?? 0),
+          note: String(d.note ?? ''),
+        }))
+      : [],
+    issues: Array.isArray(raw?.issues)
+      ? raw.issues.map((i: any) => ({
+          id: String(i.id),
+          priority: (i.priority ?? 'medium') as Priority,
+          title: String(i.title ?? ''),
+          sourceText: i.sourceText ? String(i.sourceText) : null,
+          sourceLocation: i.sourceLocation ?? null,
+          reason: String(i.reason ?? ''),
+          suggestion: String(i.suggestion ?? ''),
+        }))
+      : [],
+    generatedAt: raw?.generatedAt ? String(raw.generatedAt) : undefined,
+  }
+}
+
+async function pollAnalysis(currentAnalysisId: number, requestVersion: number): Promise<void> {
+  clearPollTimer()
+  try {
+    const task = await getResumeAnalysis(currentAnalysisId)
+    if (requestVersion !== analysisRequestVersion) return
+    analysisStatus.value = task.status
+    analysisProgress.value = Number(task.progress ?? 0)
+    if (task.status === 'SUCCEEDED' && task.report) {
+      report.value = mapReport(task.report)
+      analysisError.value = null
+      analysisLoading.value = false
+      return
+    }
+    if (task.status === 'FAILED') {
+      analysisError.value = task.failureMessage || '分析失败，请重试'
+      analysisLoading.value = false
+      return
+    }
+    pollTimer = setTimeout(() => {
+      void pollAnalysis(currentAnalysisId, requestVersion)
+    }, 2000)
+  } catch (e: any) {
+    if (requestVersion !== analysisRequestVersion) return
+    analysisStatus.value = 'FAILED'
+    analysisError.value = e?.response?.data?.msg || '分析状态获取失败'
+    analysisLoading.value = false
+  }
+}
+
+async function startOrResumeAnalysis(forceCreate = false): Promise<void> {
+  const requestedResumeId = resumeId.value
+  if (!Number.isSafeInteger(requestedResumeId) || requestedResumeId <= 0) return
+
+  const requestVersion = ++analysisRequestVersion
+  clearPollTimer()
+  analysisLoading.value = true
+  analysisError.value = null
+  report.value = null
+
+  try {
+    let id = forceCreate ? null : Number(route.query.analysisId)
+    if (!Number.isSafeInteger(id) || !id || id <= 0) {
+      // 优先复用已成功的分析任务
+      const list = await getResumeAnalyses(requestedResumeId).catch(() => [])
+      const succeeded = list.find((t: any) => t.status === 'SUCCEEDED')
+      if (succeeded) {
+        id = succeeded.analysisId
+        await router.replace({ path: route.path, query: { ...route.query, analysisId: String(id) } })
+      } else {
+        const created = await createResumeAnalysis(requestedResumeId)
+        id = created.analysisId
+        if (requestVersion !== analysisRequestVersion) return
+        await router.replace({ path: route.path, query: { ...route.query, analysisId: String(id) } })
+      }
+    }
+    analysisId.value = id
+    analysisStatus.value = 'QUEUED'
+    analysisProgress.value = 0
+    await pollAnalysis(id, requestVersion)
+  } catch (e: any) {
+    if (requestVersion !== analysisRequestVersion) return
+    analysisStatus.value = 'FAILED'
+    analysisError.value = e?.response?.data?.msg || '无法创建分析任务'
+    analysisLoading.value = false
+  }
 }
 
 async function loadResume(): Promise<void> {
@@ -168,7 +253,10 @@ async function loadResume(): Promise<void> {
   resumeLoadError.value = false
   try {
     const result = await getResume(requestedResumeId)
-    if (requestVersion === resumeRequestVersion) resume.value = result
+    if (requestVersion === resumeRequestVersion) {
+      resume.value = result
+      void startOrResumeAnalysis(false)
+    }
   } catch {
     if (requestVersion === resumeRequestVersion) resumeLoadError.value = true
   } finally {
@@ -185,7 +273,15 @@ function startInterview(): void {
   void router.push({ path: '/interviews/new', query: { resumeId: String(resume.value.id) } })
 }
 
+function retryAnalysis(): void {
+  void startOrResumeAnalysis(true)
+}
+
 watch(resumeId, () => void loadResume(), { immediate: true })
+onBeforeUnmount(() => {
+  analysisRequestVersion += 1
+  clearPollTimer()
+})
 </script>
 
 <template>
@@ -233,38 +329,67 @@ watch(resumeId, () => void loadResume(), { immediate: true })
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /></svg>
           </span>
           <div class="analysis-resume-bar__copy">
-            <strong>{{ resume.realName }} · 简历档案</strong>
-            <span>{{ resume.targetJob }} <i aria-hidden="true">·</i> 结构化资料</span>
+            <strong>{{ resume.originalFilename || resume.realName || '文档简历' }}</strong>
+            <span>{{ resume.targetJob || '未识别求职意向' }} <i aria-hidden="true">·</i> {{ resume.documentFormat || resume.sourceType || 'DOCUMENT' }}</span>
           </div>
           <span class="analysis-resume-bar__date">创建于 {{ formatCreatedAt(resume.createTime) }}</span>
         </section>
 
-        <div class="analysis-sample-notice" role="note">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg>
-          <span><strong>界面示例报告</strong> 以下为 Java 后端样例数据，不是对当前简历的真实分析。分析接口接入后会替换为实际报告。</span>
-        </div>
+        <section v-if="showPending" class="analysis-state analysis-state--pending" aria-live="polite" aria-busy="true">
+          <span class="analysis-state__icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M2 12h4M18 12h4M4.9 19.1l2.8-2.8M16.3 7.7l2.8-2.8" /></svg>
+          </span>
+          <h2>正在分析简历</h2>
+          <p class="analysis-state__message">{{ analysisProgressMessage }}</p>
+          <div class="analysis-progress">
+            <div class="analysis-progress__labels">
+              <span>分析进度</span>
+              <strong>{{ analysisProgressPercent }}%</strong>
+            </div>
+            <div
+              class="analysis-progress__track"
+              role="progressbar"
+              :aria-valuenow="analysisProgressPercent"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              :aria-label="`简历分析进度 ${analysisProgressPercent}%`"
+            >
+              <span :style="{ width: `${analysisProgressPercent}%` }"></span>
+            </div>
+          </div>
+        </section>
 
+        <section v-else-if="showFailed" class="analysis-state" role="alert">
+          <span class="analysis-state__icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v5M12 17h.01" /><circle cx="12" cy="12" r="9" /></svg>
+          </span>
+          <h2>分析失败</h2>
+          <p>{{ analysisError || '请稍后重试' }}</p>
+          <button class="analysis-button analysis-button--primary" type="button" @click="retryAnalysis">重新分析</button>
+        </section>
+
+        <template v-else-if="showReport && reportView">
         <section class="analysis-verdict" aria-label="核心评价">
           <div class="analysis-verdict__top">
-            <div class="analysis-score" role="img" :aria-label="`示例综合评分 ${sampleReport.score} 分，满分 100 分`">
+            <div class="analysis-score" role="img" :aria-label="`综合评分 ${reportView.score} 分，满分 100 分`">
               <div class="analysis-score__row">
                 <span class="analysis-score__label">综合评分</span>
-                <strong class="analysis-score__number" :class="`tone-${overallTone}`">{{ sampleReport.score }}</strong>
+                <strong class="analysis-score__number" :class="`tone-${overallTone}`">{{ reportView.score }}</strong>
                 <span class="analysis-score__denominator">/ 100</span>
               </div>
-              <span class="analysis-score__track"><i :style="{ '--score-fill': `${sampleReport.score}%` }"></i></span>
+              <span class="analysis-score__track"><i :style="{ '--score-fill': `${reportView.score}%` }"></i></span>
             </div>
-            <span class="analysis-assessment">{{ sampleReport.assessment }}</span>
+            <span class="analysis-assessment">{{ reportView.assessment }}</span>
           </div>
 
-          <h2>{{ sampleReport.headline }}</h2>
-          <p class="analysis-verdict__summary">{{ sampleReport.summary }}</p>
-          <p class="analysis-verdict__meta">示例报告 · 不含当前简历的分析时间</p>
+          <h2>{{ reportView.headline }}</h2>
+          <p class="analysis-verdict__summary">{{ reportView.summary }}</p>
+          <p class="analysis-verdict__meta">{{ reportView.generatedAt ? `生成于 ${reportView.generatedAt}` : '分析已完成' }} · 评分评价简历材料的呈现与证据完整度，不代表候选人真实能力</p>
 
           <div class="analysis-highlights">
             <h3>优势亮点</h3>
             <div class="analysis-highlight-list">
-              <span v-for="highlight in sampleReport.highlights" :key="highlight">{{ highlight }}</span>
+              <span v-for="highlight in reportView.highlights" :key="highlight">{{ highlight }}</span>
             </div>
           </div>
         </section>
@@ -272,16 +397,16 @@ watch(resumeId, () => void loadResume(), { immediate: true })
         <section class="analysis-dimensions" aria-labelledby="dimensions-title">
           <header class="analysis-section-head">
             <h2 id="dimensions-title">多维度评分</h2>
-            <span>示例评分 · 各维度按对应满分计算</span>
+            <span>四维评分 · 各维度按对应满分计算</span>
           </header>
 
           <div class="analysis-radar-wrap">
-            <svg class="analysis-radar" viewBox="0 0 600 440" role="img" aria-label="示例四维度评分雷达图">
+            <svg class="analysis-radar" viewBox="0 0 600 440" role="img" aria-label="四维度评分雷达图">
               <polygon v-for="(ring, index) in radarView.rings" :key="`ring-${index}`" class="analysis-radar__grid" :points="ring" />
               <line v-for="(axis, index) in radarView.axes" :key="`axis-${index}`" class="analysis-radar__axis" :x1="axis.x1" :y1="axis.y1" :x2="axis.x" :y2="axis.y" />
               <polygon class="analysis-radar__area" :points="radarView.area" />
               <circle v-for="(point, index) in radarView.values" :key="`point-${index}`" class="analysis-radar__point" :cx="point.x" :cy="point.y" r="6">
-                <title>{{ sampleReport.dimensions[index]?.name }} {{ sampleReport.dimensions[index]?.score }} / {{ sampleReport.dimensions[index]?.maxScore }}</title>
+                <title>{{ reportView.dimensions[index]?.name }} {{ reportView.dimensions[index]?.score }} / {{ reportView.dimensions[index]?.maxScore }}</title>
               </circle>
               <g v-for="label in radarView.labels" :key="label.id" class="analysis-radar__label" :class="`tone-${label.tone}`">
                 <text class="analysis-radar__name" :x="label.x" :y="label.labelY" :text-anchor="label.anchor">{{ label.name }}</text>
@@ -291,13 +416,14 @@ watch(resumeId, () => void loadResume(), { immediate: true })
           </div>
 
           <div class="analysis-dimension-grid">
-            <article v-for="dimension in sampleReport.dimensions" :key="dimension.id" class="analysis-dimension" :class="`tone-${scoreTone(Math.round((dimension.score / dimension.maxScore) * 100))}`">
+            <article v-for="dimension in reportView.dimensions" :key="dimension.id" class="analysis-dimension" :class="`tone-${scoreTone(Math.round(((dimension.score ?? 0) / Math.max(dimension.maxScore, 1)) * 100))}`">
               <div class="analysis-dimension__top">
                 <strong>{{ dimension.name }}</strong>
-                <span>{{ dimension.score }} <small>/ {{ dimension.maxScore }}</small></span>
+                <span v-if="dimension.score == null">暂不评分 <small>/ {{ dimension.maxScore }}</small></span>
+                <span v-else>{{ dimension.score }} <small>/ {{ dimension.maxScore }}</small></span>
               </div>
               <p>{{ dimension.note }}</p>
-              <span class="analysis-dimension__track"><i :style="{ '--score-fill': `${(dimension.score / dimension.maxScore) * 100}%` }"></i></span>
+              <span class="analysis-dimension__track"><i :style="{ '--score-fill': `${dimension.score == null ? 0 : (dimension.score / Math.max(dimension.maxScore, 1)) * 100}%` }"></i></span>
             </article>
           </div>
         </section>
@@ -305,7 +431,7 @@ watch(resumeId, () => void loadResume(), { immediate: true })
         <section class="analysis-improvements" aria-labelledby="improvements-title">
           <header class="analysis-section-head">
             <h2 id="improvements-title">改进建议</h2>
-            <span>按影响程度排列 · {{ sampleReport.issues.length }} 条示例建议</span>
+            <span>按影响程度排列 · {{ reportView.issues.length }} 条建议</span>
           </header>
 
           <div class="analysis-priority-groups">
@@ -322,14 +448,11 @@ watch(resumeId, () => void loadResume(), { immediate: true })
                     <h4>{{ issue.title }}</h4>
                   </div>
                   <div class="analysis-issue__body">
-                    <p><strong>示例原描述</strong>{{ issue.sourceText }}</p>
+                    <p v-if="formatSourceLocation(issue)"><strong>来源位置</strong>{{ formatSourceLocation(issue) }}</p>
+                    <p><strong>原文摘录</strong>{{ issue.sourceText || '简历未提供相关证据' }}</p>
                     <p><strong>问题说明</strong>{{ issue.reason }}</p>
                     <p><strong>修改建议</strong>{{ issue.suggestion }}</p>
                   </div>
-                  <button class="analysis-issue__action" type="button" @click="startInterview">
-                    用此简历开始模拟面试
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
-                  </button>
                 </article>
               </div>
             </section>
@@ -346,6 +469,7 @@ watch(resumeId, () => void loadResume(), { immediate: true })
             </button>
           </footer>
         </section>
+        </template>
       </div>
     </main>
   </section>
@@ -575,6 +699,7 @@ watch(resumeId, () => void loadResume(), { immediate: true })
 .analysis-dimension__track { display: block; height: 7px; overflow: hidden; margin-top: 12px; border-radius: 999px; background: #e5ebf3; }
 .analysis-dimension__track i { display: block; width: var(--score-fill); height: 100%; transform-origin: left center; border-radius: inherit; background: #2563eb; animation: analysis-score-fill 800ms 260ms cubic-bezier(.2, .7, .25, 1) both; }
 .analysis-dimension.tone-low .analysis-dimension__track i { background: #dc2626; }
+.analysis-dimension.tone-mid .analysis-dimension__track i { background: #ea580c; }
 .analysis-dimension.tone-high .analysis-dimension__track i { background: #059669; }
 
 .analysis-improvements { margin-top: 34px; }
@@ -617,6 +742,15 @@ watch(resumeId, () => void loadResume(), { immediate: true })
 .analysis-state__icon svg { width: 23px; height: 23px; }
 .analysis-state h2 { margin: 15px 0 0; color: #172640; font-size: 18px; }
 .analysis-state p { margin: 7px 0 18px; color: #647991; font-size: 13px; }
+.analysis-state--pending { padding-top: 65px; padding-bottom: 62px; }
+.analysis-state--pending .analysis-state__icon svg { animation: analysis-pending-spin 3.2s linear infinite; transform-box: fill-box; transform-origin: center; }
+.analysis-state--pending h2 { margin-top: 18px; }
+.analysis-state--pending .analysis-state__message { margin: 8px 0 0; }
+.analysis-progress { width: min(100%, 360px); margin-top: 22px; }
+.analysis-progress__labels { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; color: #526987; font-size: 12px; }
+.analysis-progress__labels strong { color: #2563eb; font-size: 13px; font-variant-numeric: tabular-nums; }
+.analysis-progress__track { height: 8px; overflow: hidden; border-radius: 999px; background: #e5edf7; }
+.analysis-progress__track span { display: block; height: 100%; min-width: 0; border-radius: inherit; background: #2563eb; transition: width 520ms cubic-bezier(.2, .7, .25, 1); }
 
 .analysis-skeleton { overflow: hidden; border: 1px solid #e3eaf3; border-radius: 14px; background: linear-gradient(100deg, #fff 22%, #eff4f9 40%, #fff 58%); background-size: 220% 100%; animation: analysis-shimmer 1.5s ease-in-out infinite; }
 .analysis-skeleton--file { height: 74px; }
@@ -642,6 +776,10 @@ watch(resumeId, () => void loadResume(), { immediate: true })
 
 @keyframes analysis-shimmer {
   to { background-position: -220% 0; }
+}
+
+@keyframes analysis-pending-spin {
+  to { transform: rotate(360deg); }
 }
 
 @media (max-width: 820px) {

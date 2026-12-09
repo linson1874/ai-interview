@@ -3,11 +3,13 @@
  * 接口形状以后端 VO 类与合同文档为唯一事实源，不凭前端想象造字段
  */
 
-/** 后端统一响应包装。事实源：backend common/Result.java —— code/msg/data 三件 */
+/** 后端统一响应包装。事实源：backend common/Result.java —— code/msg/data + 可选 errorCode */
 export interface Result<T = unknown> {
   code: number
   msg: string
   data: T
+  /** 合同12：稳定业务错误码（如 PDF_TOO_LARGE）；可空 */
+  errorCode?: string | null
 }
 
 /** 02 合同 §2.2：登录成功 data 形状（后端保证不含 password） */
@@ -36,12 +38,18 @@ export interface ResumeListItemVO {
   targetJob: string
   skills: string[]
   createTime: string
+  sourceType?: string
+  documentFormat?: string | null
+  originalFilename?: string | null
+  pageCount?: number | null
 }
 
 /** 03 合同 §3：详情 = 列表五字段 + 选填两件（education/selfIntro 可为 null） */
 export interface ResumeDetailVO extends ResumeListItemVO {
   education: string | null
   selfIntro: string | null
+  fileSize?: number | null
+  uploadStatus?: string | null
 }
 
 /** 03 合同 §4 D2 响应形状：MP 分页包装 */

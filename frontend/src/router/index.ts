@@ -20,7 +20,13 @@ const router = createRouter({
     {
       path: '/resumes/new',
       name: 'resume-new',
-      component: () => import('@/views/resume/ResumeEditView.vue'),
+      component: () => import('@/views/resume/ResumeUploadView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/resumes/upload',
+      name: 'resume-upload',
+      component: () => import('@/views/resume/ResumeUploadView.vue'),
       meta: { requiresAuth: true },
     },
     {

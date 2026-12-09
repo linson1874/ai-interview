@@ -26,6 +26,31 @@ public class Resume {
     @TableField(updateStrategy = FieldStrategy.IGNORED)
     private String selfIntro;
 
+    /** 合同12：LEGACY=结构化旧档案，DOCUMENT=上传文档 */
+    private String sourceType;
+
+    private String documentFormat;
+
+    private String originalFilename;
+
+    private String objectKey;
+
+    private String mimeType;
+
+    private String fileSha256;
+
+    private Long fileSize;
+
+    private Integer pageCount;
+
+    /** UPLOADING/READY/FAILED */
+    private String uploadStatus;
+
+    /** NONE/PENDING/DONE */
+    private String cleanupStatus;
+
+    private String extractedText;
+
     @TableField(fill = FieldFill.INSERT)
     private LocalDateTime createTime;
 
@@ -34,6 +59,4 @@ public class Resume {
 
     @TableLogic
     private Integer deleted;
-
-
 }

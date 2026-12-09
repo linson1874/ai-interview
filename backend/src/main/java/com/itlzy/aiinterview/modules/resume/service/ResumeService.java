@@ -18,4 +18,20 @@ public interface ResumeService {
     PageVO<ResumeListItemVO> page(Long userId, long page, long size);
 
     ResumeDetailVO detail(Long userId, Long id);
+
+    /** 合同12：上传PDF文档简历 */
+    ResumeUploadResult uploadDocument(Long userId, java.io.InputStream input, String originalFilename, long fileSize) throws Exception;
+
+    /** 合同12：获取原文件（私有存储） */
+    java.io.InputStream getDocumentFile(Long userId, Long resumeId) throws Exception;
+
+    /** 合同12：出题用清洗全文；LEGACY 返回 null。不进详情 VO。 */
+    String documentTextForInterview(Long userId, Long resumeId);
+
+    void recoverStaleUploads();
+
+    void retryPendingCleanups();
+
+    /** 合同12 复审：清理所有 PENDING（含 deleted=0 的 FAILED 记录） */
+    void retryAllPendingCleanups();
 }

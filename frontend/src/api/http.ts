@@ -85,6 +85,11 @@ http.interceptors.response.use(
     if (!response.config.skipGlobalProgress) {
       globalLoading.count--
     }
+    // Blob / ArrayBuffer / 文件下载请求：跳过 Result.code 检查
+    const ct = response.headers?.['content-type'] || ''
+    if (ct.includes('application/octet-stream') || ct.includes('application/pdf') || response.config.responseType === 'blob') {
+      return response
+    }
     const result = response.data as Result<unknown>
     if (result.code === 0) {
       return response // 成功原样放行，调用方从 response.data 里取

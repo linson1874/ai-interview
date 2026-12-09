@@ -20,4 +20,10 @@ public class ResumeListItemVO {
 
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     private LocalDateTime createTime;
+
+    // 合同12：文档简历字段
+    private String sourceType;      // LEGACY/DOCUMENT
+    private String documentFormat;  // PDF/DOCX
+    private String originalFilename;
+    private Integer pageCount;
 }
