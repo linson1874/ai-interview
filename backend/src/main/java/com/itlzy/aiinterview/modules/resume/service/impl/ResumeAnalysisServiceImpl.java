@@ -1,8 +1,10 @@
 package com.itlzy.aiinterview.modules.resume.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.itlzy.aiinterview.common.BusinessException;
 import com.itlzy.aiinterview.common.ResultCode;
+import com.itlzy.aiinterview.infrastructure.file.ResumeTextSanitizer;
 import com.itlzy.aiinterview.modules.resume.entity.Resume;
 import com.itlzy.aiinterview.modules.resume.entity.ResumeAnalysis;
 import com.itlzy.aiinterview.modules.resume.mapper.ResumeAnalysisMapper;
@@ -61,18 +63,52 @@ public class ResumeAnalysisServiceImpl implements ResumeAnalysisService {
             throw new BusinessException(ResultCode.BUSINESS_FAIL, "简历文本尚未就绪，请重新上传");
         }
 
-        String inputHash = sha256Hex(resume.getFileSha256() + "\n" + resume.getExtractedText());
+        String cleanedText = ResumeTextSanitizer.sanitize(resume.getExtractedText());
+        if (!cleanedText.equals(resume.getExtractedText())) {
+            int sanitized = resumeMapper.update(null, new LambdaUpdateWrapper<Resume>()
+                    .eq(Resume::getId, resumeId)
+                    .eq(Resume::getUserId, userId)
+                    .eq(Resume::getUploadStatus, STATUS_READY)
+                    .set(Resume::getExtractedText, cleanedText));
+            if (sanitized != 1) {
+                throw new BusinessException(ResultCode.NOT_FOUND, "资源不存在或已删除");
+            }
+            // t_resume 是存量表，update_time 由 MySQL ON UPDATE 维护。
+            resume.setExtractedText(cleanedText);
+        }
+
+        String inputHash = sha256Hex(resume.getFileSha256() + "\n" + cleanedText);
 
         List<ResumeAnalysis> active = analysisMapper.selectList(
                 new LambdaQueryWrapper<ResumeAnalysis>()
                         .eq(ResumeAnalysis::getUserId, userId)
                         .eq(ResumeAnalysis::getResumeId, resumeId)
-                        .eq(ResumeAnalysis::getInputHash, inputHash)
+                        .eq(ResumeAnalysis::getFileSha256, resume.getFileSha256())
                         .in(ResumeAnalysis::getStatus, List.of("QUEUED", "ANALYZING"))
                         .orderByDesc(ResumeAnalysis::getId)
-                        .last("LIMIT 1 FOR UPDATE"));
-        if (!active.isEmpty()) {
-            return active.get(0).getId();
+                        .last("FOR UPDATE"));
+        for (ResumeAnalysis existing : active) {
+            String existingSnapshot = existing.getExtractedTextSnapshot();
+            String cleanedSnapshot = existingSnapshot == null
+                    ? null
+                    : ResumeTextSanitizer.sanitize(existingSnapshot);
+            boolean snapshotChanged = existingSnapshot != null && !cleanedSnapshot.equals(existingSnapshot);
+            boolean sameInput = inputHash.equals(existing.getInputHash())
+                    || cleanedText.equals(cleanedSnapshot);
+            if (snapshotChanged || (sameInput && !inputHash.equals(existing.getInputHash()))) {
+                LambdaUpdateWrapper<ResumeAnalysis> update = new LambdaUpdateWrapper<ResumeAnalysis>()
+                        .eq(ResumeAnalysis::getId, existing.getId())
+                        .in(ResumeAnalysis::getStatus, List.of("QUEUED", "ANALYZING"))
+                        .set(ResumeAnalysis::getExtractedTextSnapshot, cleanedSnapshot)
+                        .set(ResumeAnalysis::getUpdateTime, LocalDateTime.now());
+                if (cleanedText.equals(cleanedSnapshot)) {
+                    update.set(ResumeAnalysis::getInputHash, inputHash);
+                }
+                analysisMapper.update(null, update);
+            }
+            if (sameInput) {
+                return existing.getId();
+            }
         }
 
         ResumeAnalysis task = new ResumeAnalysis();
@@ -81,7 +117,7 @@ public class ResumeAnalysisServiceImpl implements ResumeAnalysisService {
         task.setInputHash(inputHash);
         task.setDocumentFormat(resume.getDocumentFormat());
         task.setFileSha256(resume.getFileSha256());
-        task.setExtractedTextSnapshot(resume.getExtractedText());
+        task.setExtractedTextSnapshot(cleanedText);
         task.setStatus("QUEUED");
         task.setStage("QUEUED");
         task.setProgress(0);

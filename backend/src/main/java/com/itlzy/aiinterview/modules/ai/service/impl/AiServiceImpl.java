@@ -14,6 +14,7 @@ import com.itlzy.aiinterview.modules.ai.converter.LenientScoringConverter;
 import com.itlzy.aiinterview.modules.ai.vo.*;
 import com.itlzy.aiinterview.modules.interview.vo.WeakPointVO;
 import com.itlzy.aiinterview.modules.knowledgebase.VectorUtils;
+import com.itlzy.aiinterview.infrastructure.file.ResumeTextSanitizer;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.embedding.EmbeddingModel;
@@ -623,17 +624,17 @@ public class AiServiceImpl implements AiService {
         StringBuilder sb = new StringBuilder();
         sb.append("候选人简历：\n");
         if (documentText != null && !documentText.isBlank()) {
-            String safeDoc = desensitizeResumeText(documentText);
+            String safeDoc = ResumeTextSanitizer.sanitize(documentText);
             sb.append("<resume_text>\n").append(safeDoc).append("\n</resume_text>\n")
               .append("目标岗位：").append(nullSafe(targetRoleOverride != null ? targetRoleOverride : r.getTargetJob())).append("\n");
         } else {
             // 旧简历用户填写字段全部脱敏后再进模型
             String skillsJoined = String.join("、", r.getSkills() == null ? List.of() : r.getSkills());
             sb.append("姓名：").append("[已脱敏]").append("\n")
-              .append("目标岗位：").append(desensitizeResumeText(nullSafe(targetRoleOverride != null ? targetRoleOverride : r.getTargetJob()))).append("\n")
-              .append("教育背景：").append(desensitizeResumeText(nullSafe(r.getEducation()))).append("\n")
-              .append("专业技能：").append(desensitizeResumeText(skillsJoined)).append("\n")
-              .append("项目与自我介绍：").append(desensitizeResumeText(nullSafe(r.getSelfIntro()))).append("\n");
+              .append("目标岗位：").append(ResumeTextSanitizer.sanitize(nullSafe(targetRoleOverride != null ? targetRoleOverride : r.getTargetJob()))).append("\n")
+              .append("教育背景：").append(ResumeTextSanitizer.sanitize(nullSafe(r.getEducation()))).append("\n")
+              .append("专业技能：").append(ResumeTextSanitizer.sanitize(skillsJoined)).append("\n")
+              .append("项目与自我介绍：").append(ResumeTextSanitizer.sanitize(nullSafe(r.getSelfIntro()))).append("\n");
         }
         if (roundPlan != null && !roundPlan.isEmpty()) {
             sb.append("逐题预设（focus 必须逐字回显，roundNo 对应题号，difficulty 数字映射：入门=1/标准=2/进阶=3）：\n");
@@ -693,9 +694,8 @@ public class AiServiceImpl implements AiService {
 
     @Override
     public ResumeAnalysisReportSchema generateResumeAnalysis(String extractedText) {
-        String cleaned = extractedText == null ? "" : extractedText;
-        String desensitized = desensitizeResumeText(cleaned);
-        String normalizedSource = normalizeResumeText(cleaned);
+        String desensitized = ResumeTextSanitizer.sanitize(extractedText);
+        String normalizedSource = normalizeResumeText(desensitized);
 
         String user = "请基于以下简历材料生成分析报告。\n"
                 + "<resume_text>\n" + desensitized + "\n</resume_text>\n"
@@ -719,25 +719,6 @@ public class AiServiceImpl implements AiService {
         schema.setTotalScore(total);
         schema.setAssessment(mapResumeAssessment(total));
         return schema;
-    }
-
-    /** 合同12：进入模型前抹掉常见联系方式 + 姓名/年龄/性别/民族/地址。 */
-    private String desensitizeResumeText(String text) {
-        if (text == null || text.isBlank()) {
-            return "";
-        }
-        String s = text;
-        s = s.replaceAll("(?i)[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}", "[邮箱已脱敏]");
-        s = s.replaceAll("(?<!\\d)(?:\\+?86[-\\s]?)?1[3-9]\\d{9}(?!\\d)", "[手机已脱敏]");
-        s = s.replaceAll("(?<!\\d)[1-9]\\d{5}(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])\\d{3}[\\dXx](?!\\d)", "[证件已脱敏]");
-        s = s.replaceAll("(?i)(电话|手机|tel|mobile|email|e-mail|邮箱|微信|wechat|qq)[:：\\s]*\\S+", "$1:[已脱敏]");
-        // 姓名/年龄/性别/民族/地址
-        s = s.replaceAll("(?i)(姓名|name)[:：\\s]*[\\u4e00-\\u9fa5]{2,4}", "$1:[已脱敏]");
-        s = s.replaceAll("(?i)(年龄|age)[:：\\s]*\\d{1,2}", "$1:[已脱敏]");
-        s = s.replaceAll("(?i)(性别|gender|sex)[:：\\s]*(男|女|male|female)", "$1:[已脱敏]");
-        s = s.replaceAll("(?i)(民族|ethnicity)[:：\\s]*[\\u4e00-\\u9fa5]{2,6}", "$1:[已脱敏]");
-        s = s.replaceAll("(?i)(地址|address|住址)[:：\\s]*[^，。\\n]{5,50}", "$1:[已脱敏]");
-        return s;
     }
 
     private String normalizeResumeText(String text) {
@@ -855,55 +836,68 @@ public class AiServiceImpl implements AiService {
             schema.setIssues(List.of());
         }
         if (schema.getIssues().size() > 8) {
-            throw new IllegalArgumentException("issues 最多8项");
+            schema.setIssues(schema.getIssues().subList(0, 8));
         }
         Set<String> issueIds = new java.util.HashSet<>();
+        List<ResumeIssueVO> filteredIssues = new java.util.ArrayList<>();
         for (ResumeIssueVO issue : schema.getIssues()) {
             if (issue.getId() == null || !issue.getId().matches("[a-z0-9-]{1,40}") || !issueIds.add(issue.getId())) {
-                throw new IllegalArgumentException("issue id 非法或重复：" + issue.getId());
+                continue;
             }
             if (!List.of("high", "medium", "low").contains(issue.getPriority())) {
-                throw new IllegalArgumentException("issue priority 非法：" + issue.getPriority());
+                continue;
             }
             if (!RESUME_DIM_NAMES.containsKey(issue.getDimensionId())) {
-                throw new IllegalArgumentException("issue dimensionId 非法：" + issue.getDimensionId());
+                continue;
             }
-            if (issue.getTitle() == null || issue.getTitle().length() < 2 || issue.getTitle().length() > 32) {
-                throw new IllegalArgumentException("issue title 长度必须2-32字");
+            if (issue.getTitle() == null || issue.getTitle().isBlank()) {
+                continue;
             }
-            if (issue.getReason() == null || issue.getReason().length() < 2 || issue.getReason().length() > 160) {
-                throw new IllegalArgumentException("issue reason 长度必须2-160字");
+            String title = issue.getTitle().trim();
+            if (title.length() < 2) {
+                continue;
             }
-            if (issue.getSuggestion() == null || issue.getSuggestion().length() < 2 || issue.getSuggestion().length() > 200) {
-                throw new IllegalArgumentException("issue suggestion 长度必须2-200字");
+            issue.setTitle(title.length() > 32 ? title.substring(0, 32) : title);
+            if (issue.getReason() == null || issue.getReason().isBlank()) {
+                continue;
             }
+            String reason = issue.getReason().trim();
+            if (reason.length() < 2) {
+                continue;
+            }
+            issue.setReason(reason.length() > 160 ? reason.substring(0, 160) : reason);
+            if (issue.getSuggestion() == null || issue.getSuggestion().isBlank()) {
+                continue;
+            }
+            String suggestion = issue.getSuggestion().trim();
+            if (suggestion.length() < 2) {
+                continue;
+            }
+            issue.setSuggestion(suggestion.length() > 200 ? suggestion.substring(0, 200) : suggestion);
             SourceLocation loc = issue.getSourceLocation();
             if (loc != null) {
                 boolean hasLocator = loc.getPage() != null
                         || (loc.getSection() != null && !loc.getSection().isBlank())
                         || loc.getParagraph() != null;
-                if (!hasLocator || loc.getPage() == null || loc.getPage() < 1) {
-                    throw new IllegalArgumentException("issue sourceLocation 无效：PDF 需有效 page");
-                }
-                // 校验页码不超过 PDF 总页数（从 normalizedSource 推断）
                 int maxPage = extractMaxPageFromSource(normalizedSource);
-                if (maxPage > 0 && loc.getPage() > maxPage) {
-                    throw new IllegalArgumentException("issue sourceLocation page 超出范围");
+                if (!hasLocator || loc.getPage() == null || loc.getPage() < 1
+                        || (maxPage > 0 && loc.getPage() > maxPage)) {
+                    issue.setSourceLocation(null);
                 }
             }
             if (issue.getSourceText() != null) {
                 String st = issue.getSourceText().trim();
                 if (st.isEmpty()) {
                     issue.setSourceText(null);
-                } else if (st.length() > 160) {
-                    throw new IllegalArgumentException("issue sourceText 超过160字");
                 } else {
+                    if (st.length() > 160) {
+                        st = st.substring(0, 160);
+                    }
                     String normalizedExcerpt = normalizeResumeText(st);
                     if (!normalizedSource.contains(normalizedExcerpt)) {
                         issue.setSourceText(null);
                     } else {
                         issue.setSourceText(st);
-                        // 校验摘录出现在 sourceLocation 指定的页码附近（简单启发：按页码分割）
                         SourceLocation loc2 = issue.getSourceLocation();
                         if (loc2 != null && loc2.getPage() != null) {
                             if (!excerptOnPage(normalizedSource, normalizedExcerpt, loc2.getPage())) {
@@ -913,7 +907,9 @@ public class AiServiceImpl implements AiService {
                     }
                 }
             }
+            filteredIssues.add(issue);
         }
+        schema.setIssues(filteredIssues);
         return schema;
     }
 

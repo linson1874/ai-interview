@@ -9,6 +9,7 @@ import com.itlzy.aiinterview.common.BusinessException;
 import com.itlzy.aiinterview.common.ResultCode;
 import com.itlzy.aiinterview.infrastructure.file.ResumeDocumentException;
 import com.itlzy.aiinterview.infrastructure.file.ResumeDocumentExtractor;
+import com.itlzy.aiinterview.infrastructure.file.ResumeTextSanitizer;
 import com.itlzy.aiinterview.infrastructure.storage.PrivateObjectStorage;
 import com.itlzy.aiinterview.modules.resume.dto.ResumeSaveDTO;
 import com.itlzy.aiinterview.modules.resume.entity.Resume;
@@ -269,6 +270,7 @@ public class ResumeServiceImpl implements ResumeService {
             String errorCode = e.getErrorCode() == null ? "PDF_INVALID" : e.getErrorCode();
             throw new BusinessException(ResultCode.PARAM_INVALID, e.getMessage(), errorCode);
         }
+        String cleanedExtractedText = ResumeTextSanitizer.sanitize(extracted.extractedText);
 
         String sha256 = sha256Hex(bytes);
         String objectKey = "resumes/" + userId + "/" + UUID.randomUUID().toString().replace("-", "") + ".pdf";
@@ -290,7 +292,7 @@ public class ResumeServiceImpl implements ResumeService {
         resume.setPageCount(extracted.pageCount);
         resume.setUploadStatus(STATUS_UPLOADING);
         resume.setCleanupStatus("NONE");
-        resume.setExtractedText(extracted.extractedText);
+        resume.setExtractedText(cleanedExtractedText);
         resumeMapper.insert(resume);
 
         try {
