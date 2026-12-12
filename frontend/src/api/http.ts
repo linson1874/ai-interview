@@ -86,7 +86,7 @@ http.interceptors.response.use(
       globalLoading.count--
     }
     // Blob / ArrayBuffer / 文件下载请求：跳过 Result.code 检查
-    const ct = response.headers?.['content-type'] || ''
+    const ct = String(response.headers?.['content-type'] ?? '')
     if (ct.includes('application/octet-stream') || ct.includes('application/pdf') || response.config.responseType === 'blob') {
       return response
     }

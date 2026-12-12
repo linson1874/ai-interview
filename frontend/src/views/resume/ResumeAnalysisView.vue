@@ -228,6 +228,9 @@ async function startOrResumeAnalysis(forceCreate = false): Promise<void> {
         await router.replace({ path: route.path, query: { ...route.query, analysisId: String(id) } })
       }
     }
+    if (id == null || !Number.isSafeInteger(id) || id <= 0) {
+      throw new Error('分析任务创建失败')
+    }
     analysisId.value = id
     analysisStatus.value = 'QUEUED'
     analysisProgress.value = 0
