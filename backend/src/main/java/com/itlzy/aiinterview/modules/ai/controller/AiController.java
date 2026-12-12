@@ -39,7 +39,8 @@ public class AiController {
 
     /** 知识库问答（合同08 K6-d 开卷链）。拦截器已护 /ai/** → 无 token 天然 401 */
     @PostMapping("/kb/ask")
-    public Result<AskVO> ask(@Valid @RequestBody AskDTO dto) {
-        return Result.okData(knowledgeAskService.ask(dto.getQuestion()));
+    public Result<AskVO> ask(@RequestAttribute("userId") Long userId,
+                             @Valid @RequestBody AskDTO dto) {
+        return Result.okData(knowledgeAskService.ask(userId, dto));
     }
 }

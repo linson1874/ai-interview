@@ -179,7 +179,8 @@ input:-webkit-autofill:focus {
   color: #ffffff;
 }
 
-.el-message-box.resume-delete-confirm .el-button--primary {
+.el-message-box.resume-delete-confirm .el-button--primary,
+.el-message-box.knowledge-delete-confirm .el-button--primary {
   --el-button-bg-color: #dc2626;
   --el-button-border-color: #dc2626;
   --el-button-hover-bg-color: #b91c1c;

@@ -8,9 +8,16 @@ import lombok.Getter;
 public class BusinessException extends RuntimeException {
 
     private final ResultCode resultCode;
+    /** 合同12：稳定业务错误码（如 PDF_TOO_LARGE）；可空 */
+    private final String errorCode;
 
     public BusinessException(ResultCode resultCode, String msg) {
-        super(msg);            // msg 交给父类的 getMessage()，最终成为响应的 msg 字段
+        this(resultCode, msg, null);
+    }
+
+    public BusinessException(ResultCode resultCode, String msg, String errorCode) {
+        super(msg);
         this.resultCode = resultCode;
+        this.errorCode = errorCode;
     }
 }

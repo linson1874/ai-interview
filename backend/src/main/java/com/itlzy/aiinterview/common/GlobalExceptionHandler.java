@@ -26,7 +26,7 @@ public class GlobalExceptionHandler {
         if (e.getResultCode().getCode() >= 400) {
             response.setStatus(e.getResultCode().getCode());
         }
-        return Result.of(e.getResultCode(), e.getMessage());
+        return Result.of(e.getResultCode(), e.getMessage(), e.getErrorCode());
     }
     /** 参数校验失败 → code=2，取第一条校验提示语返回（前端只展示一条） */
     @ExceptionHandler(MethodArgumentNotValidException.class)

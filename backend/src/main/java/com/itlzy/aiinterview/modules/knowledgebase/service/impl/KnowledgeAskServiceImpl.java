@@ -4,16 +4,22 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.itlzy.aiinterview.common.BusinessException;
 import com.itlzy.aiinterview.common.ResultCode;
+import com.itlzy.aiinterview.modules.knowledgebase.dao.DocumentChunkDao;
 import com.itlzy.aiinterview.modules.knowledgebase.dao.KnowledgeSearchDao;
+import com.itlzy.aiinterview.modules.knowledgebase.dto.AskDTO;
 import com.itlzy.aiinterview.modules.knowledgebase.service.KnowledgeAskService;
+import com.itlzy.aiinterview.modules.knowledgebase.service.KnowledgeDocumentService;
 import com.itlzy.aiinterview.modules.knowledgebase.VectorUtils;
+import com.itlzy.aiinterview.modules.knowledgebase.vo.AskSourceVO;
 import com.itlzy.aiinterview.modules.knowledgebase.vo.AskVO;
+import com.itlzy.aiinterview.modules.knowledgebase.vo.KnowledgeDocumentVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.openai.api.ResponseFormat;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -32,6 +38,7 @@ public class KnowledgeAskServiceImpl implements KnowledgeAskService {
 
     /** 输出预算：答案 ~300 字+citedIds，800 留 1.2 倍上沿（S14 教训：护栏自己别成故障源） */
     private static final int ASK_MAX_TOKENS = 800;
+    private static final String BLOCK_KEY_PREFIX = "kb:document:blocked:";
 
     /** 08§7 逐字定稿（#40）：第3条消除与第1条的打架，第4条内置 300 字预算防 S14 家法重演 */
     private static final String ASK_SYSTEM_PROMPT = """
@@ -50,13 +57,34 @@ public class KnowledgeAskServiceImpl implements KnowledgeAskService {
     private final ChatClient chatClient;
     private final EmbeddingModel embeddingModel;
     private final KnowledgeSearchDao searchDao;
+    private final DocumentChunkDao chunkDao;
+    private final KnowledgeDocumentService documentService;
+    private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public KnowledgeAskServiceImpl(ChatClient chatClient, EmbeddingModel embeddingModel,
-                                   KnowledgeSearchDao searchDao) {
+                                   KnowledgeSearchDao searchDao,
+                                   DocumentChunkDao chunkDao,
+                                   KnowledgeDocumentService documentService,
+                                   StringRedisTemplate redisTemplate) {
         this.chatClient = chatClient;
         this.embeddingModel = embeddingModel;
         this.searchDao = searchDao;
+        this.chunkDao = chunkDao;
+        this.documentService = documentService;
+        this.redisTemplate = redisTemplate;
+    }
+
+    @Override
+    public AskVO ask(Long userId, AskDTO dto) {
+        if (dto.getKnowledgeBaseId() == null) {
+            AskVO vo = ask(dto.getQuestion());
+            if (vo.getSources() == null) {
+                vo.setSources(List.of());
+            }
+            return vo;
+        }
+        return askPersonal(userId, dto.getKnowledgeBaseId(), dto.getQuestion());
     }
 
     @Override
@@ -70,6 +98,7 @@ public class KnowledgeAskServiceImpl implements KnowledgeAskService {
             AskVO vo = new AskVO();
             vo.setAnswer("知识库中未找到与该问题足够相关的内容（相似度均低于阈值），无法基于材料回答。请换个问法试试。");
             vo.setEvidenceKbIds(List.of());
+            vo.setSources(List.of());
             return vo;
         }
 
@@ -78,20 +107,21 @@ public class KnowledgeAskServiceImpl implements KnowledgeAskService {
         for (KnowledgeSearchDao.KbItem it : items) {
             fetchedIds.add(it.getId());
             material.append("[id=").append(it.getId()).append("] ")
-                    .append(oneLine(it.getContent())).append('\n');
+                    .append(escapeTagContent(oneLine(it.getContent()))).append('\n');
             // 工单⑤（#36 裁决落地）：材料主体=答案知识段，截断 300（token 预算+注入面积双压缩）；
             // 答案缺失的老行明示标注而非静默退化——模型看得见"只有题干"才能诚实说料不足
             String body = it.getAnswerText() == null || it.getAnswerText().isBlank()
                     ? "（本题无答案段，仅题干）"
                     : abbreviate(oneLine(it.getAnswerText()), 300);
-            material.append(body).append('\n');
+            material.append(escapeTagContent(body)).append('\n');
         }
-        String user = "<candidate_query>" + question + "</candidate_query>\n<kb_material>\n" + material + "</kb_material>";
+        String user = "<candidate_query>" + escapeTagContent(question) + "</candidate_query>\n"
+                + "<kb_material>\n" + material + "</kb_material>";
 
         // ④硬校验三级：L1 解析→违规则 L3 提醒重发一次→仍违规=脏答案永不出口
         Parsed parsed = tryParse(callAsk(user, ASK_SYSTEM_PROMPT), fetchedIds);
         if (parsed == null) {
-            log.warn("ask 格式事故，L3 重试 question={}", oneLine(question));
+            log.warn("ask 格式事故，L3 重试");
             parsed = tryParse(callAsk(user, ASK_SYSTEM_PROMPT + RETRY_REMINDER), fetchedIds);
         }
         if (parsed == null) {
@@ -101,7 +131,101 @@ public class KnowledgeAskServiceImpl implements KnowledgeAskService {
         AskVO vo = new AskVO();
         vo.setAnswer(parsed.answer);
         vo.setEvidenceKbIds(parsed.citedIds);
+        vo.setSources(List.of());
         return vo;
+    }
+
+    private AskVO askPersonal(Long userId, Long documentId, String question) {
+        // 问答启动闸：删除后新请求一律拒绝；通过闸后允许完成
+        KnowledgeDocumentVO ready = gateAskStart(userId, documentId);
+        float[] vec = embeddingModel.embed(question);
+        List<DocumentChunkDao.ChunkHit> hits = chunkDao.search(VectorUtils.toLiteral(vec), userId, documentId);
+        if (hits.isEmpty()) {
+            AskVO vo = new AskVO();
+            vo.setAnswer("这份资料中未找到足够相关内容，无法基于材料回答。请换个问法或换一份资料。");
+            vo.setEvidenceKbIds(List.of());
+            vo.setSources(List.of());
+            return vo;
+        }
+        // 调模型前再确认一次：删除开始后不再启动新问答
+        ready = gateAskStart(userId, documentId);
+
+        Set<Long> fetchedIds = new HashSet<>();
+        StringBuilder material = new StringBuilder();
+        for (DocumentChunkDao.ChunkHit hit : hits) {
+            fetchedIds.add(hit.getId());
+            material.append("[id=").append(hit.getId()).append("] ")
+                    .append(escapeTagContent(abbreviate(oneLine(hit.getContent()), 300))).append('\n');
+        }
+        String user = "<candidate_query>" + escapeTagContent(question) + "</candidate_query>\n"
+                + "<kb_material>\n" + material + "</kb_material>";
+
+        Parsed parsed = tryParse(callAsk(user, ASK_SYSTEM_PROMPT), fetchedIds);
+        if (parsed == null) {
+            log.warn("personal ask 格式事故 docId={}", documentId);
+            parsed = tryParse(callAsk(user, ASK_SYSTEM_PROMPT + RETRY_REMINDER), fetchedIds);
+        }
+        if (parsed == null) {
+            throw new BusinessException(ResultCode.BUSINESS_FAIL, "AI 生成失败，请稍后重试");
+        }
+
+        List<AskSourceVO> sources = new ArrayList<>();
+        if (!parsed.citedIds.isEmpty()) {
+            List<DocumentChunkDao.ChunkHit> cited = chunkDao.findByIds(userId, documentId, parsed.citedIds);
+            java.util.Map<Long, DocumentChunkDao.ChunkHit> byId = new java.util.HashMap<>();
+            for (DocumentChunkDao.ChunkHit hit : cited) {
+                byId.put(hit.getId(), hit);
+            }
+            for (Long id : parsed.citedIds) {
+                DocumentChunkDao.ChunkHit hit = byId.get(id);
+                if (hit == null) {
+                    throw new BusinessException(ResultCode.BUSINESS_FAIL, "AI 生成失败，请稍后重试");
+                }
+                AskSourceVO src = new AskSourceVO();
+                src.setDocumentId(documentId);
+                src.setFileName(ready.getFileName());
+                src.setChunkId(hit.getId());
+                src.setPageNo(hit.getPageNo());
+                String section = hit.getSectionTitle();
+                if ((section == null || section.isBlank()) && hit.getChunkIndex() != null) {
+                    section = "片段 " + (hit.getChunkIndex() + 1);
+                }
+                src.setSectionTitle(section);
+                src.setExcerpt(abbreviate(oneLine(hit.getContent()), 200));
+                sources.add(src);
+            }
+        }
+
+        AskVO vo = new AskVO();
+        vo.setAnswer(parsed.answer);
+        vo.setEvidenceKbIds(List.of());
+        vo.setSources(sources);
+        return vo;
+    }
+
+    private KnowledgeDocumentVO gateAskStart(Long userId, Long documentId) {
+        if (isBlocked(documentId)) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "资源不存在或已删除");
+        }
+        KnowledgeDocumentVO ready = documentService.requireReady(userId, documentId);
+        if (ready == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "资源不存在或已删除");
+        }
+        if (isBlocked(documentId)) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "资源不存在或已删除");
+        }
+        return ready;
+    }
+
+    private boolean isBlocked(Long documentId) {
+        try {
+            Boolean has = redisTemplate.hasKey(BLOCK_KEY_PREFIX + documentId);
+            return Boolean.TRUE.equals(has);
+        } catch (Exception e) {
+            // fail-closed：封锁读失败时拒绝新问答，避免删除窗口
+            log.error("知识库删除封锁读取失败，拒绝新问答 docId={}", documentId, e);
+            throw new BusinessException(ResultCode.SERVER_ERROR, "问答暂时不可用，请稍后重试", "KB_ASK_BLOCK_UNAVAILABLE");
+        }
     }
 
     /** 与出题/评分同款闸门：JSON mode + per-call 预算；temperature 不覆盖（问答属生成侧吃全局默认——S8 二分法） */
@@ -118,19 +242,26 @@ public class KnowledgeAskServiceImpl implements KnowledgeAskService {
                 .chatResponse();
     }
 
-    /** 校验失败返回 null 走 L3——answer 非空 + citedIds 逐个过白名单（编造一个不存在的 id=格式事故，S9 同款判定） */
+    /** 校验失败返回 null 走 L3——answer 必须是非空字符串 + citedIds 必须存在且为整数数组 + 逐个过白名单 */
     private Parsed tryParse(ChatResponse response, Set<Long> fetchedIds) {
         try {
             JsonNode node = objectMapper.readTree(response.getResult().getOutput().getText());
-            String answer = node.path("answer").asText(null);
+            JsonNode answerNode = node.get("answer");
+            if (answerNode == null || !answerNode.isTextual()) {
+                return null;
+            }
+            String answer = answerNode.asText();
             if (answer == null || answer.isBlank()) {
                 return null;
             }
+            if (!node.has("citedIds") || !node.get("citedIds").isArray()) {
+                return null;
+            }
             List<Long> cited = new ArrayList<>();
-            for (JsonNode idNode : node.path("citedIds")) {
-                long id = idNode.asLong(-1L);
-                if (id < 0 || !fetchedIds.contains(id)) {
-                    log.warn("ask 引用越界 id={} 不在检索集 {}", id, fetchedIds);
+            for (JsonNode idNode : node.get("citedIds")) {
+                Long id = parseStrictLongId(idNode);
+                if (id == null || !fetchedIds.contains(id)) {
+                    log.warn("ask 引用越界或不合法 id={} 不在检索集 {}", idNode, fetchedIds);
                     return null;
                 }
                 cited.add(id);
@@ -145,6 +276,17 @@ public class KnowledgeAskServiceImpl implements KnowledgeAskService {
         }
     }
 
+    /** 只接受 JSON 整数且可安全落入 Long；拒绝字符串/小数/超大整数 */
+    private static Long parseStrictLongId(JsonNode idNode) {
+        if (idNode == null || idNode.isNull() || !idNode.isIntegralNumber()) {
+            return null;
+        }
+        if (!idNode.canConvertToLong()) {
+            return null;
+        }
+        return idNode.longValue();
+    }
+
     /** 解析中间结果（私有内部件，不出 Service 面） */
     private static class Parsed {
         String answer;
@@ -153,6 +295,17 @@ public class KnowledgeAskServiceImpl implements KnowledgeAskService {
 
     private static String oneLine(String s) {
         return s == null ? "" : s.replaceAll("[\\r\\n]+", " ");
+    }
+
+    /** 转义定界标签，防止正文/问题闭合 <candidate_query>/<kb_material> */
+    static String escapeTagContent(String s) {
+        if (s == null || s.isEmpty()) {
+            return "";
+        }
+        return s
+                .replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;");
     }
 
     /** 300 字截断加省略号（与 AiServiceImpl.abbreviate 同款——第四处小工具重复，抽 util 的账记到工单⑥一起算） */

@@ -60,6 +60,38 @@ export interface PageVO<T> {
   size: number
 }
 
+/** 合同08增补 §3：个人知识库资料列表项；仅 READY 资料可被选择用于问答。 */
+export interface KnowledgeDocumentVO {
+  id: number
+  name: string
+  fileName: string
+  format: string
+  category: string
+  fileSize: number
+  status: 'UPLOADING' | 'PROCESSING' | 'READY' | 'FAILED' | 'DELETING' | 'DELETED'
+  chunkCount: number
+  createTime: string
+  failureCode?: string | null
+  failureMessage?: string | null
+}
+
+/** 合同08增补 §3：个人资料问答的真实引用；不含整份文档或完整分块。 */
+export interface KnowledgeAskSourceVO {
+  documentId: number
+  fileName: string
+  chunkId: number | string
+  pageNo: number | null
+  sectionTitle: string | null
+  excerpt: string
+}
+
+/** 合同08增补 §3：按单份个人资料检索；知识库问答页必须提供 knowledgeBaseId。 */
+export interface KnowledgeAskVO {
+  answer: string
+  evidenceKbIds: number[]
+  sources?: KnowledgeAskSourceVO[]
+}
+
 /** 03 合同 §2：保存请求体（新建/修改共用，D6 全量替换语义——可空字段为 null 即清空） */
 export interface ResumeSaveParams {
   realName: string

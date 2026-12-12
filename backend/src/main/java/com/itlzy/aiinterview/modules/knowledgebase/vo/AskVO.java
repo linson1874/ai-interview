@@ -11,4 +11,6 @@ public class AskVO {
     private String answer;
     /** 模型实际引用的 kb_question id（已校验⊆本场检索真返回集；诚实拒答时为空） */
     private List<Long> evidenceKbIds;
+    /** 个人资料来源；共享题库模式为空数组 */
+    private List<AskSourceVO> sources;
 }

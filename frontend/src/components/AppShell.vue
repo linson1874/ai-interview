@@ -11,7 +11,9 @@ const router = useRouter()
 const isResumeListPage = computed(() => route.path === '/resumes')
 const isResumeAnalysisPage = computed(() => /^\/resumes\/\d+\/analysis$/.test(route.path))
 const isInterviewReportPage = computed(() => /^\/interviews\/\d+\/report$/.test(route.path))
-const isLightWorkspace = computed(() => isResumeListPage.value || isResumeAnalysisPage.value || isInterviewReportPage.value || ['/interviews/new', '/interviews', '/review'].includes(route.path))
+const isKnowledgeBasePage = computed(() => route.path === '/knowledge')
+const isKnowledgeAssistantPage = computed(() => route.path === '/knowledge/ask')
+const isLightWorkspace = computed(() => isResumeListPage.value || isResumeAnalysisPage.value || isInterviewReportPage.value || ['/interviews/new', '/interviews', '/review'].includes(route.path) || isKnowledgeBasePage.value || isKnowledgeAssistantPage.value)
 
 async function onLogout(): Promise<void> {
   await logout()
@@ -22,24 +24,37 @@ type NavItem = {
   index: string
   label: string
   zone: string
-  icon: 'resume' | 'interview' | 'records' | 'review' | 'knowledge'
+  icon: 'resume' | 'interview' | 'records' | 'review' | 'knowledge' | 'library'
   to?: string
   badge?: '待回填' | '未开发'
 }
 
-const items: NavItem[] = [
+const mainItems: NavItem[] = [
   { index: '01', label: '我的简历', zone: '简历区', icon: 'resume', to: '/resumes' },
   { index: '02', label: '模拟面试', zone: '面试区', icon: 'interview', to: '/interviews/new' },
   { index: '03', label: '面试记录', zone: '面试区', icon: 'records', to: '/interviews' },
   { index: '04', label: '复习', zone: '练习区', icon: 'review', to: '/review' },
-  { index: '05', label: '知识问答', zone: '练习区', icon: 'knowledge', badge: '未开发' },
+]
+
+const knowledgeItems: NavItem[] = [
+  { index: '05', label: '知识库管理', zone: '知识库', icon: 'library', to: '/knowledge' },
+  { index: '06', label: '问答助手', zone: '知识库', icon: 'knowledge', to: '/knowledge/ask' },
 ]
 
 const nickname = getNickname()
 
 function currentZone(path: string): string {
   if (path.startsWith('/interviews')) return '面试区'
+  if (path.startsWith('/knowledge')) return '知识库'
   return '简历区'
+}
+
+function isItemActive(item: NavItem): boolean {
+  if (item.to === '/resumes') return isResumeListPage.value || isResumeAnalysisPage.value
+  if (item.to === '/interviews') return route.path === '/interviews' || isInterviewReportPage.value
+  if (item.to === '/knowledge') return isKnowledgeBasePage.value
+  if (item.to === '/knowledge/ask') return isKnowledgeAssistantPage.value
+  return item.to === route.path
 }
 </script>
 
@@ -55,16 +70,17 @@ function currentZone(path: string): string {
         <span class="shell__brand-cn">面试系统</span>
       </div>
 
-      <p class="shell__rail-label">{{ isLightWorkspace ? '工作台' : '导览目录' }}</p>
+      <p class="shell__rail-label">{{ isLightWorkspace ? '简历与面试' : '导览目录' }}</p>
 
       <nav class="shell__nav" aria-label="导览目录">
-        <template v-for="item in items" :key="item.index">
+        <template v-for="item in mainItems" :key="item.index">
           <component
             :is="item.to ? RouterLink : 'span'"
             class="shell__item"
-            :class="{ 'shell__item--off': !item.to, 'shell__item--on': (item.to === '/resumes' && isResumeAnalysisPage) || (item.to === '/interviews' && isInterviewReportPage) }"
+            :class="{ 'shell__item--off': !item.to, 'shell__item--on': isItemActive(item) }"
             :to="item.to"
-            :active-class="item.to ? 'shell__item--on' : undefined"
+            active-class=""
+            :aria-current="item.to && isItemActive(item) ? 'page' : undefined"
           >
             <svg v-if="isLightWorkspace" class="shell__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <template v-if="item.icon === 'resume'">
@@ -83,6 +99,11 @@ function currentZone(path: string): string {
                 <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
                 <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
               </template>
+              <template v-else-if="item.icon === 'library'">
+                <ellipse cx="12" cy="5" rx="8" ry="3" />
+                <path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5" />
+                <path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" />
+              </template>
               <template v-else>
                 <circle cx="12" cy="12" r="9" />
                 <path d="M9.6 9a2.4 2.4 0 1 1 4.3 1.5c-.9 1-1.9 1.3-1.9 2.8M12 17h.01" />
@@ -94,6 +115,36 @@ function currentZone(path: string): string {
           </component>
         </template>
       </nav>
+
+      <template v-if="isLightWorkspace">
+        <p class="shell__rail-label shell__rail-label--secondary">知识库</p>
+        <nav class="shell__nav" aria-label="知识库导航">
+          <template v-for="item in knowledgeItems" :key="item.index">
+            <component
+              :is="item.to ? RouterLink : 'span'"
+              class="shell__item"
+              :class="{ 'shell__item--off': !item.to, 'shell__item--on': isItemActive(item) }"
+              :to="item.to"
+              active-class=""
+              :aria-current="item.to && isItemActive(item) ? 'page' : undefined"
+            >
+              <svg class="shell__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <template v-if="item.icon === 'library'">
+                  <ellipse cx="12" cy="5" rx="8" ry="3" />
+                  <path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5" />
+                  <path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" />
+                </template>
+                <template v-else>
+                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                  <path d="M8 10h8M8 14h5" />
+                </template>
+              </svg>
+              <span class="shell__label">{{ item.label }}</span>
+              <span v-if="item.badge" class="shell__badge">{{ item.badge }}</span>
+            </component>
+          </template>
+        </nav>
+      </template>
 
       <div v-if="!isLightWorkspace" class="shell__legend">
         <p class="shell__legend-label">分区</p>
